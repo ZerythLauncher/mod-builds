@@ -16,6 +16,10 @@ set -euo pipefail
 CHECK=${CHECK:-}
 # The profile players' Nightlies are built with (android.yml: `fast`, as releases), or `quick` for tests.
 [[ "${PROFILE:-}" =~ ^(fast|quick)$ ]] || { echo "Not a profile: ${PROFILE:-}"; exit 1; }
+# Dynamic Rust libraries are how arm64 packages the game (official APK:
+# separate dylibs). Other ABIs ship one statically linked library, so
+# they build without prefer-dynamic (build_apk.py rust_dylib_build()).
+if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAGS=""; fi
 triple=$(python3 -I -c 'import os, sys; sys.path.insert(0, "scripts"); import store; print(store.TARGETS[os.environ["ABI"]])')
 root=$HOME/store
 NDK=28.2.13676358
@@ -79,11 +83,6 @@ if [ -n "$CHECK" ]; then
   du -sh "$root/source/target" "$root/cargo"
   exit 0
 fi
-
-# Dynamic Rust libraries are how arm64 packages the game (official APK:
-# separate dylibs). Other ABIs ship one statically linked library, so
-# they build without prefer-dynamic (build_apk.py rust_dylib_build()).
-if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAGS=""; fi
 
 # The game's libraries as the APK ships them (build_apk.py's entry library and `rust_dylibs`, stripped, with the
 # emulated TLS runtime libemutls.so every one of them and every mod needs), by the names build_apk.py gives them:
