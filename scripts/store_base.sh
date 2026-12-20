@@ -72,7 +72,7 @@ started=$(date +%s)
 # android-activity and the like read the environment (cc's rerun-if-env-changed), so with a base built in the runner's,
 # every build a phone asked for compiled android-activity, cpal, horizon-android and horizon-client again, ten minutes
 # where the mod alone takes one (2026-11-22).
-env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/bin:/bin" LANG=C.UTF-8   ANDROID_HOME="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_NDK_HOME" HORIZON_GAME_BUILD_ID="$BUILD" SUNRISE_GAME_BUILD_ID="$BUILD"   RUSTFLAGS="-C prefer-dynamic"   python3 packaging/android/build_apk.py --abi "$ABI" --profile "$PROFILE" --library-only ${CHECK:+--check}
+env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/usr/bin:/bin" LANG=C.UTF-8   ANDROID_HOME="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_NDK_HOME" HORIZON_GAME_BUILD_ID="$BUILD" SUNRISE_GAME_BUILD_ID="$BUILD"   RUSTFLAGS="$LINK_FLAGS"   python3 packaging/android/build_apk.py --abi "$ABI" --profile "$PROFILE" --library-only ${CHECK:+--check}
 echo "The game's build: $(( $(date +%s) - started )) s"
 if [ -n "$CHECK" ]; then
   mv "$HOME/.cargo" "$root/cargo"
@@ -80,12 +80,17 @@ if [ -n "$CHECK" ]; then
   exit 0
 fi
 
+# Dynamic Rust libraries are how arm64 packages the game (official APK:
+# separate dylibs). Other ABIs ship one statically linked library, so
+# they build without prefer-dynamic (build_apk.py rust_dylib_build()).
+if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAGS=""; fi
+
 # The game's libraries as the APK ships them (build_apk.py's entry library and `rust_dylibs`, stripped, with the
 # emulated TLS runtime libemutls.so every one of them and every mod needs), by the names build_apk.py gives them:
 # which ones they are is the game's to say.
 shipped=$root/shipped
 mkdir -p "$shipped"
-RUSTFLAGS="-C prefer-dynamic" python3 - "$triple" "$PROFILE" "$shipped" <<'EOF'
+RUSTFLAGS="$LINK_FLAGS" python3 - "$triple" "$PROFILE" "$shipped" <<'EOF'
 import os, pathlib, shutil, sys
 sys.path.insert(0, "packaging/android")
 import build_apk
