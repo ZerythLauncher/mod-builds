@@ -19,3 +19,6 @@ workers_dev = true
 # clean.yml every hour (src/index.js `scheduled`): GitHub's own schedule skips hours.
 [triggers]
 crons = ["47 * * * *"]
+
+[vars]
+REPO = "ZerythLauncher/mod-builds"
