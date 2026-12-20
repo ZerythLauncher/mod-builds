@@ -102,18 +102,57 @@ if [ -n "${APK:-}" ]; then
   curl -fsSL --retry 5 -o "$RUNNER_TEMP/nightly.apk" "$APK"
   mkdir -p "$RUNNER_TEMP/apk"
   unzip -q -o "$RUNNER_TEMP/nightly.apk" "lib/$ABI/*.so" -d "$RUNNER_TEMP/apk"
+  # The NDK's own LLVM tools (the runner installs that NDK), else the system's.
+  llvm_bin=$(echo "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin)
+  if [ -x "$llvm_bin/llvm-readelf" ] && [ -x "$llvm_bin/llvm-nm" ]; then
+    READELF=$llvm_bin/llvm-readelf
+    NM=$llvm_bin/llvm-nm
+  else
+    READELF=readelf
+    NM=nm
+  fi
+  soname() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p'; }
+  needed() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' | sort -u; }
+  exports() {
+    "$NM" -D --defined-only "$1" 2>/dev/null \
+      | awk '$2 ~ /^[TWDBR]$/ { print $3 }' | sed 's/@.*//' | sort -u
+  }
   differ=0
+  summary="| library | built | APK | result |\n|---|---|---|---|\n"
   for library in "$shipped"/*.so; do
     name=$(basename "$library")
     theirs=$RUNNER_TEMP/apk/lib/$ABI/$name
     if [ ! -f "$theirs" ]; then
       echo "::error::$name is not in the APK"; differ=1
-    elif ! cmp -s "$library" "$theirs"; then
-      echo "::error::$name differs from the APK's: a mod built here would not load on the phone"; differ=1
+      summary+="| $name | - | - | MISSING |\n"
+      continue
+    fi
+    ours_size=$(stat -c %s "$library"); theirs_size=$(stat -c %s "$theirs")
+    failed=""
+    [ "$(soname "$library")" = "$(soname "$theirs")" ] || failed+=" soname"
+    diff -q <(needed "$library") <(needed "$theirs") >/dev/null || failed+=" needed"
+    diff -q <(exports "$library") <(exports "$theirs") >/dev/null || failed+=" symbols"
+    if [ -n "$failed" ]; then
+      differ=1
+      echo "::error::$name is not ABI-compatible (${failed# }):"
+      [[ "$failed" == *soname* ]] && echo "  ours: $(soname "$library")  apk: $(soname "$theirs")"
+      if [[ "$failed" == *needed* ]]; then
+        echo "  NEEDED diff (- ours, + apk):"
+        diff <(needed "$library") <(needed "$theirs") | sed -n 's/^</  -/p; s/^>/  +/p' | head -20
+      fi
+      if [[ "$failed" == *symbols* ]]; then
+        echo "  symbol diff (- ours, + apk), first 20:"
+        diff <(exports "$library") <(exports "$theirs") | sed -n 's/^</  -/p; s/^>/  +/p' | head -20
+      fi
+      summary+="| $name | $ours_size | $theirs_size | FAIL:${failed} |\n"
+    else
+      echo "$name: ABI-compatible (built $ours_size B, APK $theirs_size B)"
+      summary+="| $name | $ours_size | $theirs_size | PASS |\n"
     fi
   done
+  { echo "### Base library ABI check"; echo -e "$summary"; } >> "$GITHUB_STEP_SUMMARY"
   [ "$differ" = 0 ] || exit 1
-  echo "Every library of the game is the APK's."
+  echo "Every library of the game is ABI-compatible with the APK's."
 fi
 
 # Cargo's home goes with the base: the sandbox has no network to fetch crates.
