@@ -81,7 +81,14 @@ if python3 tools/prebuilt_game.py --help 2>/dev/null | grep -q "stage"; then
     ls "$patches"/*.patch > /dev/null 2>&1 || { echo "No compat patches in $patches"; exit 1; }
     for patch in "$patches"/*.patch; do
       echo "Compat patch: ${patch##*/}"
-      git apply "$patch"
+      if ! git apply "$patch"; then
+        # The staged file where the patch expected it, so a failing context is readable in the log.
+        file=$(sed -n 's|^+++ b/||p' "$patch" | head -1)
+        line=$(sed -n 's|^@@ -\([0-9]*\).*|\1|p' "$patch" | head -1)
+        echo "::error::${patch##*/} does not apply; $file around line $line:"
+        sed -n "$(( line > 25 ? line - 25 : 1 )),$(( line + 25 ))p" "$file" || true
+        exit 1
+      fi
     done
   fi
   if [ -z "$CHECK" ]; then
