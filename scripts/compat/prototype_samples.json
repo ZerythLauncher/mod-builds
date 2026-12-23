@@ -1,7 +1,15 @@
 {
   "build": "e8f7d1528fd3384287110e52b62f770e0bae0df6",
-  "note": "Packages of Stage 1's sample mods, from the registry URLs and SHA-256s Stage 1 recorded (_urls.json, the store index). The control is the version of respectmytrims built in the earlier e2e. hostilenetworks 7.0.2 stands in for the census's dominant BlockEntityTicksEvent mod, evilcraft, whose package Stage 1 did not keep and whose index carries no download URL.",
+  "note": "Packages of Stage 1's sample mods, from the registry URLs and SHA-256s Stage 1 recorded (_urls.json, the store index). The controls are versions the earlier e2e built: respectmytrims 0.5.6 (the prototype's own control) and ironfurnaces 4.4.20 (done upstream, sha 5619081bc251...). hostilenetworks 7.0.2 stands in for the census's dominant BlockEntityTicksEvent mod, evilcraft, whose package Stage 1 did not keep and whose index carries no download URL. tconstruct 3.12.3 is the one census BlockEntityTicks-dominant mod whose exact failed package the live registry serves: it expects the server block_entity_ticks errors gone and its block_entity_client_ticks errors to remain. create 6.0.11-0.2.0 is excluded: the exact create file (sha df3fa07776a7...) is a FAILED census row, and none of the DONE create rows is in the live registry.",
   "samples": [
+    {
+      "id": "tconstruct",
+      "version": "3.12.3",
+      "role": "census-block-entity-ticks",
+      "url": "https://github.com/Joeypc6/TinkersConstruct-Sunrise/releases/download/v3.12.3/tconstruct-3.12.3.smod",
+      "sha256": "bc8ce026883d68de6cc9edb6da2073164b28d3bc250abcdc165f884f3e2a6318",
+      "size": 25780546
+    },
     {
       "id": "sophisticatedcore",
       "version": "0.5.4",
@@ -19,28 +27,20 @@
       "size": 176038
     },
     {
-      "id": "comforts",
-      "version": "0.5.5",
-      "role": "closure-arity",
-      "url": "https://github.com/arismoko/sunrise-ports/releases/download/comforts/v0.5.5/comforts-0.5.5.smod",
-      "sha256": "8ab5fcb295d849dadd68e8c549796dfc470339d8f177b5f82eaf92e2caa27f50",
-      "size": 1235353
-    },
-    {
-      "id": "simplylight",
-      "version": "0.3.8",
-      "role": "closure-arity",
-      "url": "https://github.com/arismoko/simply_light/releases/download/v0.3.8/simplylight-0.3.8.smod",
-      "sha256": "299476a0c2617fca60bc53d085841b2ad7da827c8a86626a8031085692837581",
-      "size": 2328811
-    },
-    {
       "id": "hostilenetworks",
       "version": "7.0.2",
       "role": "census-block-entity-ticks",
       "url": "https://github.com/Joeypc6/HostileNeuralNetworks-Sunrise/releases/download/v7.0.2/hostilenetworks-7.0.2.smod",
       "sha256": "b9d63ac8e51e99a43b25aa53af438679306c1ec99f7a283f1d31efcd7ed60ee6",
       "size": 278042
+    },
+    {
+      "id": "ironfurnaces",
+      "version": "4.4.20",
+      "role": "control-known-good",
+      "url": "https://github.com/Joeypc6/IronFurnaces-Sunrise/releases/download/v4.4.20/ironfurnaces-4.4.20.smod",
+      "sha256": "5619081bc251c4a7699fd67932322ec934175b05e29b4ef91f647045b437d462",
+      "size": 5519942
     },
     {
       "id": "respectmytrims",

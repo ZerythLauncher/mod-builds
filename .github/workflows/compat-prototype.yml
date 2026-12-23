@@ -2,7 +2,7 @@ name: compat-prototype
 run-name: compat-prototype ${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }} ${{ github.event.inputs.abi || 'arm64-v8a' }}
 # The Stage 2 prototype: build one game build's base with its compatibility patches (scripts/compat/<build>/*.patch)
 # and compile Stage 1's sample mods against it, in this workflow alone. It writes no store: no builds.json row, no
-# mods-<build> asset, no index, and its cache is the compat one (store3-...-compat1), never store2's.
+# mods-<build> asset, no index, and its cache is the compat one (store3-...-compat2), never store2's.
 #
 # The base is store_base.sh's (COMPAT=1 PROTOTYPE=1), exactly as store-base.yml builds a production one, so the
 # mods compile in the same sandbox (scripts/sandbox.sh) beside the same staged game.
@@ -23,6 +23,7 @@ on:
       - .github/workflows/compat-prototype.yml
       - scripts/compat/**
       - scripts/compat_prototype.py
+      - scripts/stage_compat.py
       - scripts/store_base.sh
 permissions:
   contents: read
@@ -38,7 +39,7 @@ jobs:
       COMPAT: '1'
       PROTOTYPE: '1'
       # store_base.sh names the same key (a compat base is never store2's).
-      BASE_CACHE_KEY: store3-${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}-${{ github.event.inputs.abi || 'arm64-v8a' }}-compat1
+      BASE_CACHE_KEY: store3-${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}-${{ github.event.inputs.abi || 'arm64-v8a' }}-compat2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,7 +107,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/samples/result"
           python3 scripts/compat_prototype.py summarize "$RUNNER_TEMP/samples/result" || true
           [ -f "$RUNNER_TEMP/samples/result/summary.txt" ] && cat "$RUNNER_TEMP/samples/result/summary.txt" >> "$GITHUB_STEP_SUMMARY"
-      # The control is a mod the earlier e2e built: if the compat staging breaks it, the staging is wrong, not the mod.
+      # The controls are mods the earlier e2e built: if the compat staging breaks them, the staging is wrong, not the mod.
       - name: The control
         run: |
           python3 - "$RUNNER_TEMP/samples/result" <<'EOF'
@@ -116,12 +117,13 @@ jobs:
           for path in result.glob("*.status.json"):
               status = json.loads(path.read_text())
               states[status.get("id")] = status
-          control = states.get("respectmytrims")
-          if control is None:
-              sys.exit("the control respectmytrims gave no answer")
-          if control.get("state") != "done":
-              sys.exit(f"the control respectmytrims did not compile: {control.get('error')}")
-          print(f"respectmytrims {control.get('version')}: {control.get('library')} {control.get('size')} B")
+          for control_id in ("respectmytrims", "ironfurnaces"):
+              control = states.get(control_id)
+              if control is None:
+                  sys.exit(f"the control {control_id} gave no answer")
+              if control.get("state") != "done":
+                  sys.exit(f"the control {control_id} did not compile: {control.get('error')}")
+              print(f"{control_id} {control.get('version')}: {control.get('library')} {control.get('size')} B")
           EOF
       - uses: actions/upload-artifact@v4
         if: always()

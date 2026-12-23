@@ -1,0 +1,140 @@
+diff --git a/crates/sunrise-gameplay-common/src/game/modding/mods/mod.rs b/crates/sunrise-gameplay-common/src/game/modding/mods/mod.rs
+index 809f6d40..f934086b 100644
+--- a/crates/sunrise-gameplay-common/src/game/modding/mods/mod.rs
++++ b/crates/sunrise-gameplay-common/src/game/modding/mods/mod.rs
+@@ -1495,7 +1495,8 @@ pub(in crate::game) fn register_block_entity_types(
+         let key = mod_api::__private::block_entity_type_key(id);
+         let bind = |hook| key.filter(|_| mod_api::__private::block_entity_type_listens(hook, id));
+         (
+-            bind(mod_api::HookId::BlockEntityTick),
++            bind(mod_api::HookId::BlockEntityTick)
++                .or_else(|| bind(mod_api::HookId::BlockEntityTicks)),
+             bind(mod_api::HookId::BlockEntityClientTick),
+         )
+     });
+diff --git a/crates/sunrise-gameplay/src/game/blocks/block_entity_ticks_server.rs b/crates/sunrise-gameplay/src/game/blocks/block_entity_ticks_server.rs
+index fcdabfdc..05f29960 100644
+--- a/crates/sunrise-gameplay/src/game/blocks/block_entity_ticks_server.rs
++++ b/crates/sunrise-gameplay/src/game/blocks/block_entity_ticks_server.rs
+@@ -3,8 +3,9 @@ use crate::game::block_entity_ticks::Enclosing;
+ use sunrise_game_data::Result;
+ use sunrise_gameplay::block_entity_ticks::block_ticking_at;
+ use sunrise_level::{
+-    block_entities::{Pos, Ticking},
++    block_entities::{ModTickerStates, Pos, Ticking},
+     containers::{BlockEntity, FurnaceKind},
++    fast_hash::FxHashMap,
+ };
+ use sunrise_sim::furnace::FurnaceCooking;
+ use sunrise_world::registry::BlockStateId;
+@@ -155,14 +156,63 @@ impl ServerGame<'_> {
+         Ok(())
+     }
+     pub fn bind_server_ticking_states(&mut self) {
+-        self.common.world.block_entities.set_mod_ticker_states(
+-            sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
++        let mut mod_states =
++            (*sunrise_gameplay_common::game::api_values::block_state::mod_ticker_states(
+                 mod_api::LogicalSide::Server,
+-            ),
+-        );
++            ))
++            .clone();
++        self.legacy_block_entity_ticks(&mut mod_states);
++        self.common
++            .world
++            .block_entities
++            .set_mod_ticker_states(std::sync::Arc::new(mod_states));
+         let states = self.ticking_states();
+         self.common.world.block_entities.set_states(states);
+     }
++    /// The legacy `block_entity_ticks` hook: a block entity part subscribes by block and answers
++    /// whether that block entity ticks. The typed table is baked first, so this only ever upgrades
++    /// a pair to `Ticking::Yes` (one the typed bake left idle or absent), never downgrades one.
++    fn legacy_block_entity_ticks(&self, states: &mut ModTickerStates) {
++        if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityTicks) {
++            return;
++        }
++        let Some(types) = sunrise_game_data::block_entity_types::current() else {
++            return;
++        };
++        // The block entity type ids of each block: the pairs one tick answer applies to.
++        let mut types_by_block: FxHashMap<&str, Vec<u32>> = FxHashMap::default();
++        for (block, kind) in types.memberships() {
++            if let Some(binding) = types.registered(kind) {
++                types_by_block.entry(block).or_default().push(binding.numeric_id);
++            }
++        }
++        // The state ids of each block, which the ticker table is indexed by.
++        let mut states_by_block: FxHashMap<std::sync::Arc<str>, Vec<u32>> = FxHashMap::default();
++        let registry = self.common.pack.assets.registry;
++        for id in 0..registry.len() {
++            let state = BlockStateId(id as u32);
++            let name = self.common.res.facts().get(state).name.clone();
++            states_by_block.entry(name).or_default().push(id as u32);
++        }
++        for (block, kinds) in types_by_block {
++            if !mod_api::__private::block_entity_block_listens(
++                mod_api::HookId::BlockEntityTicks,
++                block,
++            ) {
++                continue;
++            }
++            let mut ticks = false;
++            self.native_block_entity_ticks(block, &mut ticks);
++            if !ticks {
++                continue;
++            }
++            for state in states_by_block.get(block).into_iter().flatten() {
++                for kind in &kinds {
++                    states.insert((*state, *kind), Ticking::Yes);
++                }
++            }
++        }
++    }
+     /// `BlockState.getTicker` of every state, for the block entities ticked
+     /// here. A creaking heart keeps its slot while uprooted (see
+     /// `tick_creaking_heart`).
+diff --git a/crates/sunrise-gameplay/src/game/native_hooks/base_server.rs b/crates/sunrise-gameplay/src/game/native_hooks/base_server.rs
+index 52274826..3c6f9983 100644
+--- a/crates/sunrise-gameplay/src/game/native_hooks/base_server.rs
++++ b/crates/sunrise-gameplay/src/game/native_hooks/base_server.rs
+@@ -30,6 +30,11 @@ impl crate::game::ServerGame<'_> {
+     ) {
+         self.fire_can_take_item_through_face(entity, pos, state, slot, stack, face, allowed);
+     }
++    /// `BlockEntityTicker` of the block entity whose block is `block`: the
++    /// legacy `block_entity_ticks` hook asks its parts whether it ticks.
++    pub(in crate::game) fn native_block_entity_ticks(&self, block: &str, ticks: &mut bool) {
++        self.fire_block_entity_ticks(block, ticks);
++    }
+     /// A player took an anvil's result at `pos` and the levels, inputs and anvil wear are done (`AnvilCraftEvent.Post`); a broken anvil is already air. `inputs` borrows the input stacks and result from before the take. Not called when `native_anvil_craft_pre` cancelled.
+     pub fn native_anvil_craft_post(
+         &mut self,
+diff --git a/crates/sunrise-mod-vocab/src/hooks/block_entity_ticks.rs b/crates/sunrise-mod-vocab/src/hooks/block_entity_ticks.rs
+new file mode 100644
+index 00000000..3e3be24c
+--- /dev/null
++++ b/crates/sunrise-mod-vocab/src/hooks/block_entity_ticks.rs
+@@ -0,0 +1,21 @@
++//! The `block_entity_ticks` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
++
++pub trait Hooks {
++    /// Whether the block entity of block `block` ticks (`BlockEntityTicker`):
++    /// the legacy gate a mod part answers before the server ticks it. Set
++    /// `ticks` to true to keep it ticking. Asked on the server thread with the
++    /// server read-only; with no part attached to the block, the game checks the
++    /// hook subscription and the block key before any event conversion.
++    #[hook(
++        receiver = "read",
++        dispatch = "flat",
++        side = "server",
++        contract = "listen",
++        scope = "block_entity",
++        key = "block",
++        host = "read",
++        target = "sunrise_gameplay::game::native_hooks::base::ServerGame<'_>::native_block_entity_ticks",
++        neoforge = "none (vanilla BlockEntityTicker; NeoForge adds no event or extension for it)"
++    )]
++    fn block_entity_ticks(block: &str, ticks: &mut bool);
++}

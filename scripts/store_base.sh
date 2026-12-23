@@ -14,8 +14,9 @@
 set -euo pipefail
 [[ "${BUILD:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a build: ${BUILD:-}"; exit 1; }
 CHECK=${CHECK:-}
-# COMPAT=1 applies this build's compatibility patches (scripts/compat/<build>/*.patch) after staging, so mods
-# written for an older API compile beside the base. PROTOTYPE=1 keeps the result out of the store's builds.json
+# COMPAT=1 applies this build's compatibility patches (scripts/compat/<build>/*.patch) before the staging pass, so
+# the pass reads the patched source (a #[replaceable] attribute, a restored hook) and .unstaged holds it too, so
+# mods written for an older API compile beside the base. PROTOTYPE=1 keeps the result out of the store's builds.json
 # (compat-prototype.yml); its cache is the compat one, never store2's.
 COMPAT=${COMPAT:-}
 PROTOTYPE=${PROTOTYPE:-}
@@ -30,7 +31,7 @@ if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAG
 triple=$(python3 -I -c 'import os, sys; sys.path.insert(0, "scripts"); import store; print(store.TARGETS[os.environ["ABI"]])')
 # The cache this base belongs in (store-base.yml, mod.yml, compat-prototype.yml name the same): a compat base's
 # source is patched, so it must never be written under the production store2 key.
-if [ -n "$COMPAT" ]; then cache_key="store3-${BUILD}-${ABI}-compat1"; else cache_key="store2-${BUILD}-${ABI}-${PROFILE}"; fi
+if [ -n "$COMPAT" ]; then cache_key="store3-${BUILD}-${ABI}-compat2"; else cache_key="store2-${BUILD}-${ABI}-${PROFILE}"; fi
 echo "The base cache key: $cache_key"
 if [ -n "${GITHUB_ENV:-}" ]; then echo "BASE_CACHE_KEY=$cache_key" >> "$GITHUB_ENV"; fi
 if [ -n "$PROTOTYPE" ]; then
@@ -68,29 +69,18 @@ if python3 tools/prebuilt_game.py --help 2>/dev/null | grep -q "stage"; then
   started=$(date +%s)
   # --widen where the game has it: its crates public before the stage pass, as android.yml builds the APK.
   widen=$(python3 tools/prebuilt_game.py stage --help 2>/dev/null | grep -q -- --widen && echo --widen || true)
-  staged=$(python3 tools/prebuilt_game.py stage "$root/staging" $widen | tail -1)
+  if [ -n "$COMPAT" ]; then
+    # The compat patches in the tree the staging pass reads (stage_compat.py wraps prebuilt_game.py's stage and
+    # applies them after --widen, before the pass and the sync .unstaged keeps).
+    staged=$(python3 "$repo/scripts/stage_compat.py" "$root/source" "$repo/scripts/compat/$BUILD" "$root/staging" $widen | tail -1)
+  else
+    staged=$(python3 tools/prebuilt_game.py stage "$root/staging" $widen | tail -1)
+  fi
   rsync -a --delete --exclude .git --exclude target "$staged/" ./
   # The game's crates public, as android.yml builds the APK (Horizon mods name items Sunrise's split made private).
   [ -f tools/android_widen.py ] && python3 tools/android_widen.py .
   mv "$root/staging/stage-in" .unstaged
   rm -rf "$root/staging"
-  # The compat patches, on the staged source every mod build reads (and prepare indexes below): a patch that
-  # does not apply stops the base, rather than building one that is silently not the compat one.
-  if [ -n "$COMPAT" ]; then
-    patches=$repo/scripts/compat/$BUILD
-    ls "$patches"/*.patch > /dev/null 2>&1 || { echo "No compat patches in $patches"; exit 1; }
-    for patch in "$patches"/*.patch; do
-      echo "Compat patch: ${patch##*/}"
-      if ! git apply "$patch"; then
-        # The staged file where the patch expected it, so a failing context is readable in the log.
-        file=$(sed -n 's|^+++ b/||p' "$patch" | head -1)
-        line=$(sed -n 's|^@@ -\([0-9]*\).*|\1|p' "$patch" | head -1)
-        echo "::error::${patch##*/} does not apply; $file around line $line:"
-        sed -n "$(( line > 25 ? line - 25 : 1 )),$(( line + 25 ))p" "$file" || true
-        exit 1
-      fi
-    done
-  fi
   if [ -z "$CHECK" ]; then
     CARGO_TARGET_DIR=target/host-tools cargo build -q --release -p sunrise-native-build --bin sunrise-android-patch
     SUNRISE_ANDROID_PATCH_HOME=$PWD/.android-patch-home target/host-tools/release/sunrise-android-patch --tool
