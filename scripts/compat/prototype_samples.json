@@ -1,0 +1,54 @@
+{
+  "build": "e8f7d1528fd3384287110e52b62f770e0bae0df6",
+  "note": "Packages of Stage 1's sample mods, from the registry URLs and SHA-256s Stage 1 recorded (_urls.json, the store index). The control is the version of respectmytrims built in the earlier e2e. hostilenetworks 7.0.2 stands in for the census's dominant BlockEntityTicksEvent mod, evilcraft, whose package Stage 1 did not keep and whose index carries no download URL.",
+  "samples": [
+    {
+      "id": "sophisticatedcore",
+      "version": "0.5.4",
+      "role": "closure-arity",
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/sophisticatedcore/v0.5.4/sophisticatedcore-0.5.4.smod",
+      "sha256": "6b88d08bfa75cd1f20014eea370b66800cf75f605b36aea16ac2c37df916ed78",
+      "size": 2065166
+    },
+    {
+      "id": "frontier",
+      "version": "1.0.4",
+      "role": "closure-arity",
+      "url": "https://github.com/Zekrenlight/frontier/releases/download/v1.0.4/frontier-1.0.4.smod",
+      "sha256": "5701bb6c4b0ec6795cf430a46b7a224985c67fb631833b69f8d6dee4865bcb56",
+      "size": 176038
+    },
+    {
+      "id": "comforts",
+      "version": "0.5.5",
+      "role": "closure-arity",
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/comforts/v0.5.5/comforts-0.5.5.smod",
+      "sha256": "8ab5fcb295d849dadd68e8c549796dfc470339d8f177b5f82eaf92e2caa27f50",
+      "size": 1235353
+    },
+    {
+      "id": "simplylight",
+      "version": "0.3.8",
+      "role": "closure-arity",
+      "url": "https://github.com/arismoko/simply_light/releases/download/v0.3.8/simplylight-0.3.8.smod",
+      "sha256": "299476a0c2617fca60bc53d085841b2ad7da827c8a86626a8031085692837581",
+      "size": 2328811
+    },
+    {
+      "id": "hostilenetworks",
+      "version": "7.0.2",
+      "role": "census-block-entity-ticks",
+      "url": "https://github.com/Joeypc6/HostileNeuralNetworks-Sunrise/releases/download/v7.0.2/hostilenetworks-7.0.2.smod",
+      "sha256": "b9d63ac8e51e99a43b25aa53af438679306c1ec99f7a283f1d31efcd7ed60ee6",
+      "size": 278042
+    },
+    {
+      "id": "respectmytrims",
+      "version": "0.5.6",
+      "role": "control-known-good",
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/respectmytrims/v0.5.6/respectmytrims-0.5.6.smod",
+      "sha256": "8dc773ed345504bcb292533b561f623bbcc65fa9761f5afce95755c45089219d",
+      "size": 21241
+    }
+  ]
+}

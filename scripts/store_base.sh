@@ -14,6 +14,13 @@
 set -euo pipefail
 [[ "${BUILD:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a build: ${BUILD:-}"; exit 1; }
 CHECK=${CHECK:-}
+# COMPAT=1 applies this build's compatibility patches (scripts/compat/<build>/*.patch) after staging, so mods
+# written for an older API compile beside the base. PROTOTYPE=1 keeps the result out of the store's builds.json
+# (compat-prototype.yml); its cache is the compat one, never store2's.
+COMPAT=${COMPAT:-}
+PROTOTYPE=${PROTOTYPE:-}
+# The checkout this script runs from, which holds the compat patches; the base is built in ~/store.
+repo=$(pwd -P)
 # The profile players' Nightlies are built with (android.yml: `fast`, as releases), or `quick` for tests.
 [[ "${PROFILE:-}" =~ ^(fast|quick)$ ]] || { echo "Not a profile: ${PROFILE:-}"; exit 1; }
 # Dynamic Rust libraries are how arm64 packages the game (official APK:
@@ -21,6 +28,14 @@ CHECK=${CHECK:-}
 # they build without prefer-dynamic (build_apk.py rust_dylib_build()).
 if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAGS=""; fi
 triple=$(python3 -I -c 'import os, sys; sys.path.insert(0, "scripts"); import store; print(store.TARGETS[os.environ["ABI"]])')
+# The cache this base belongs in (store-base.yml, mod.yml, compat-prototype.yml name the same): a compat base's
+# source is patched, so it must never be written under the production store2 key.
+if [ -n "$COMPAT" ]; then cache_key="store3-${BUILD}-${ABI}-compat1"; else cache_key="store2-${BUILD}-${ABI}-${PROFILE}"; fi
+echo "The base cache key: $cache_key"
+if [ -n "${GITHUB_ENV:-}" ]; then echo "BASE_CACHE_KEY=$cache_key" >> "$GITHUB_ENV"; fi
+if [ -n "$PROTOTYPE" ]; then
+  echo "PROTOTYPE=1: the base is not registered in the store's builds.json."
+fi
 root=$HOME/store
 NDK=28.2.13676358
 
@@ -59,6 +74,16 @@ if python3 tools/prebuilt_game.py --help 2>/dev/null | grep -q "stage"; then
   [ -f tools/android_widen.py ] && python3 tools/android_widen.py .
   mv "$root/staging/stage-in" .unstaged
   rm -rf "$root/staging"
+  # The compat patches, on the staged source every mod build reads (and prepare indexes below): a patch that
+  # does not apply stops the base, rather than building one that is silently not the compat one.
+  if [ -n "$COMPAT" ]; then
+    patches=$repo/scripts/compat/$BUILD
+    ls "$patches"/*.patch > /dev/null 2>&1 || { echo "No compat patches in $patches"; exit 1; }
+    for patch in "$patches"/*.patch; do
+      echo "Compat patch: ${patch##*/}"
+      git apply "$patch"
+    done
+  fi
   if [ -z "$CHECK" ]; then
     CARGO_TARGET_DIR=target/host-tools cargo build -q --release -p sunrise-native-build --bin sunrise-android-patch
     SUNRISE_ANDROID_PATCH_HOME=$PWD/.android-patch-home target/host-tools/release/sunrise-android-patch --tool

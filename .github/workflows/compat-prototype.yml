@@ -1,0 +1,126 @@
+name: compat-prototype
+run-name: compat-prototype ${{ inputs.build }} ${{ inputs.abi }}
+# The Stage 2 prototype: build one game build's base with its compatibility patches (scripts/compat/<build>/*.patch)
+# and compile Stage 1's sample mods against it, in this workflow alone. It writes no store: no builds.json row, no
+# mods-<build> asset, no index, and its cache is the compat one (store3-...-compat1), never store2's.
+#
+# The base is store_base.sh's (COMPAT=1 PROTOTYPE=1), exactly as store-base.yml builds a production one, so the
+# mods compile in the same sandbox (scripts/sandbox.sh) beside the same staged game.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The game build (the full commit the APK is built from)
+        default: e8f7d1528fd3384287110e52b62f770e0bae0df6
+      abi:
+        description: The ABI
+        default: arm64-v8a
+permissions:
+  contents: read
+concurrency: compat-prototype-${{ inputs.build }}-${{ inputs.abi }}
+jobs:
+  prototype:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      BUILD: ${{ inputs.build }}
+      ABI: ${{ inputs.abi }}
+      PROFILE: fast
+      COMPAT: '1'
+      PROTOTYPE: '1'
+      # store_base.sh names the same key (a compat base is never store2's).
+      BASE_CACHE_KEY: store3-${{ inputs.build }}-${{ inputs.abi }}-compat1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Before the room is made: `room.sh clean` deletes the runner's Android SDK, sdkmanager with it.
+      - name: The Android tools
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android" \
+            --install "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-36" | tail -3
+      - name: Make room
+        run: bash scripts/room.sh clean
+      # The compat base of a previous dispatch, if it is there: the same folders store-base.yml caches.
+      - uses: actions/cache/restore@v4
+        id: base-cache
+        with:
+          key: ${{ env.BASE_CACHE_KEY }}
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
+      - name: The compat base
+        if: steps.base-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples"
+          set -o pipefail
+          bash scripts/store_base.sh 2>&1 | tee "$RUNNER_TEMP/samples/base.log"
+      - name: Keep the compat base
+        if: steps.base-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ env.BASE_CACHE_KEY }}
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
+      - name: The sample packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples"
+          python3 scripts/compat_prototype.py prepare \
+            "$RUNNER_TEMP/samples/mods" "$RUNNER_TEMP/samples/jobs" "$ABI"
+      # One sandbox per sample, as a phone's Compile is one per mod: each answer and its output are kept on their own.
+      - name: Compile the samples
+        run: |
+          result=$RUNNER_TEMP/samples/result
+          mkdir -p "$result"
+          status=0
+          for jobfile in "$RUNNER_TEMP"/samples/jobs/*.json; do
+            job=$(basename "$jobfile" .json)
+            echo "::group::$job"
+            SANDBOX_SECONDS=1200 bash scripts/sandbox.sh \
+              "$jobfile" "$RUNNER_TEMP/samples/mods" "$result" > "$result/$job.log" 2>&1 || status=1
+            tail -20 "$result/$job.log"
+            [ -f "$result/$job.status.json" ] || { echo "::error::no answer for $job"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+      - name: The summary
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples/result"
+          python3 scripts/compat_prototype.py summarize "$RUNNER_TEMP/samples/result" || true
+          [ -f "$RUNNER_TEMP/samples/result/summary.txt" ] && cat "$RUNNER_TEMP/samples/result/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      # The control is a mod the earlier e2e built: if the compat staging breaks it, the staging is wrong, not the mod.
+      - name: The control
+        run: |
+          python3 - "$RUNNER_TEMP/samples/result" <<'EOF'
+          import json, pathlib, sys
+          result = pathlib.Path(sys.argv[1])
+          states = {}
+          for path in result.glob("*.status.json"):
+              status = json.loads(path.read_text())
+              states[status.get("id")] = status
+          control = states.get("respectmytrims")
+          if control is None:
+              sys.exit("the control respectmytrims gave no answer")
+          if control.get("state") != "done":
+              sys.exit(f"the control respectmytrims did not compile: {control.get('error')}")
+          print(f"respectmytrims {control.get('version')}: {control.get('library')} {control.get('size')} B")
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compat-prototype-${{ inputs.abi }}
+          path: |
+            ${{ runner.temp }}/samples/result
+            ${{ runner.temp }}/samples/base.log
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: warn

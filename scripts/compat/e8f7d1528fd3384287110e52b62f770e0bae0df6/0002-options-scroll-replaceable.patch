@@ -1,0 +1,12 @@
+diff --git a/crates/sunrise-client-gameplay/src/game/interface/options.rs b/crates/sunrise-client-gameplay/src/game/interface/options.rs
+index 74547050..080af65b 100644
+--- a/crates/sunrise-client-gameplay/src/game/interface/options.rs
++++ b/crates/sunrise-client-gameplay/src/game/interface/options.rs
+@@ -541,6 +541,7 @@ impl crate::game::ClientGame<'_> {
+     /// The wheel on the options. A finger's scroll (`finger`) only scrolls: a list moved by a
+     /// finger that landed on a cycle button must not cycle it at each step, as a mouse wheel over it
+     /// does (`CycleButton.mouseScrolled`).
++    #[sunrise_mod_api_macros::replaceable]
+     pub(in crate::game::client_side) fn options_scroll(
+         &mut self,
+         amount: f32,
