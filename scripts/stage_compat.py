@@ -25,7 +25,8 @@ def apply_patches(tree: Path, patches: Path) -> None:
     if not files:
         sys.exit(f"No compat patches in {patches}")
     for patch in files:
-        print(f"Compat patch: {patch.name}", flush=True)
+        # stderr: store_base.sh captures this process's stdout for the staged path alone.
+        print(f"Compat patch: {patch.name}", file=sys.stderr, flush=True)
         applied = subprocess.run(["git", "apply", str(patch)], cwd=tree, text=True,
                                  capture_output=True)
         if applied.returncode == 0:
@@ -34,14 +35,15 @@ def apply_patches(tree: Path, patches: Path) -> None:
         file = next((line[6:] for line in text.splitlines() if line.startswith("+++ b/")), "")
         hunk = next((int(m.group(1)) for line in text.splitlines()
                      if (m := re.match(r"@@ -(\d+)", line))), 1)
-        print(f"::error::{patch.name} does not apply; {file} around line {hunk}:")
+        print(f"::error::{patch.name} does not apply; {file} around line {hunk}:",
+              file=sys.stderr)
         staged = tree / file
         if file and staged.is_file():
             lines = staged.read_text(errors="replace").splitlines()
             for number in range(max(hunk - CONTEXT, 1), min(hunk + CONTEXT, len(lines)) + 1):
-                print(f"{number:6}: {lines[number - 1]}")
+                print(f"{number:6}: {lines[number - 1]}", file=sys.stderr)
         if applied.stderr.strip():
-            print(applied.stderr.strip())
+            print(applied.stderr.strip(), file=sys.stderr)
         sys.exit(1)
 
 
