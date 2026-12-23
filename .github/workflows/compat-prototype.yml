@@ -1,5 +1,5 @@
 name: compat-prototype
-run-name: compat-prototype ${{ inputs.build }} ${{ inputs.abi }}
+run-name: compat-prototype ${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }} ${{ github.event.inputs.abi || 'arm64-v8a' }}
 # The Stage 2 prototype: build one game build's base with its compatibility patches (scripts/compat/<build>/*.patch)
 # and compile Stage 1's sample mods against it, in this workflow alone. It writes no store: no builds.json row, no
 # mods-<build> asset, no index, and its cache is the compat one (store3-...-compat1), never store2's.
@@ -15,21 +15,30 @@ on:
       abi:
         description: The ABI
         default: arm64-v8a
+  # A dispatch is offered only from the default branch's copy of a workflow, and this one lives on the prototype
+  # branch (main is not touched), so the branch's pushes run it too. The inputs default below.
+  push:
+    branches: [compat/0.9.3-prototype]
+    paths:
+      - .github/workflows/compat-prototype.yml
+      - scripts/compat/**
+      - scripts/compat_prototype.py
+      - scripts/store_base.sh
 permissions:
   contents: read
-concurrency: compat-prototype-${{ inputs.build }}-${{ inputs.abi }}
+concurrency: compat-prototype-${{ github.ref }}
 jobs:
   prototype:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      BUILD: ${{ inputs.build }}
-      ABI: ${{ inputs.abi }}
+      BUILD: ${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}
+      ABI: ${{ github.event.inputs.abi || 'arm64-v8a' }}
       PROFILE: fast
       COMPAT: '1'
       PROTOTYPE: '1'
       # store_base.sh names the same key (a compat base is never store2's).
-      BASE_CACHE_KEY: store3-${{ inputs.build }}-${{ inputs.abi }}-compat1
+      BASE_CACHE_KEY: store3-${{ github.event.inputs.build || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}-${{ github.event.inputs.abi || 'arm64-v8a' }}-compat1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,7 +126,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: compat-prototype-${{ inputs.abi }}
+          name: compat-prototype-${{ github.event.inputs.abi || 'arm64-v8a' }}
           path: |
             ${{ runner.temp }}/samples/result
             ${{ runner.temp }}/samples/base.log
