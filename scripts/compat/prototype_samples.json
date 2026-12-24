@@ -1,38 +1,22 @@
 {
   "build": "e8f7d1528fd3384287110e52b62f770e0bae0df6",
-  "note": "Packages of Stage 1's sample mods, from the registry URLs and SHA-256s Stage 1 recorded (_urls.json, the store index). The controls are versions the earlier e2e built: respectmytrims 0.5.6 (the prototype's own control) and ironfurnaces 4.4.20 (done upstream, sha 5619081bc251...). hostilenetworks 7.0.2 stands in for the census's dominant BlockEntityTicksEvent mod, evilcraft, whose package Stage 1 did not keep and whose index carries no download URL. tconstruct 3.12.3 is the one census BlockEntityTicks-dominant mod whose exact failed package the live registry serves: it expects the server block_entity_ticks errors gone and its block_entity_client_ticks errors to remain. create 6.0.11-0.2.0 is excluded: the exact create file (sha df3fa07776a7...) is a FAILED census row, and none of the DONE create rows is in the live registry.",
+  "note": "Velocity probe (Stage 3b follow-up): the two census pure-velocity-only latest-failed mods (E0599 only, untruncated errors) plus the two known-good controls. Question: does compat patch 0001 (EntityRef velocity/set_velocity) rescue them on the compat2 base?",
   "samples": [
     {
-      "id": "tconstruct",
-      "version": "3.12.3",
-      "role": "census-block-entity-ticks",
-      "url": "https://github.com/Joeypc6/TinkersConstruct-Sunrise/releases/download/v3.12.3/tconstruct-3.12.3.smod",
-      "sha256": "bc8ce026883d68de6cc9edb6da2073164b28d3bc250abcdc165f884f3e2a6318",
-      "size": 25780546
+      "id": "spelunkery",
+      "version": "0.1.3",
+      "role": "pure-velocity",
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/spelunkery/v0.1.3/spelunkery-0.1.3.smod",
+      "sha256": "2bfa5f41ea42d7d64fd05c30477c633b99c102e56606961816c6da03dd348fad",
+      "size": 2346494
     },
     {
-      "id": "sophisticatedcore",
-      "version": "0.5.4",
-      "role": "closure-arity",
-      "url": "https://github.com/arismoko/sunrise-ports/releases/download/sophisticatedcore/v0.5.4/sophisticatedcore-0.5.4.smod",
-      "sha256": "6b88d08bfa75cd1f20014eea370b66800cf75f605b36aea16ac2c37df916ed78",
-      "size": 2065166
-    },
-    {
-      "id": "frontier",
-      "version": "1.0.4",
-      "role": "closure-arity",
-      "url": "https://github.com/Zekrenlight/frontier/releases/download/v1.0.4/frontier-1.0.4.smod",
-      "sha256": "5701bb6c4b0ec6795cf430a46b7a224985c67fb631833b69f8d6dee4865bcb56",
-      "size": 176038
-    },
-    {
-      "id": "hostilenetworks",
-      "version": "7.0.2",
-      "role": "census-block-entity-ticks",
-      "url": "https://github.com/Joeypc6/HostileNeuralNetworks-Sunrise/releases/download/v7.0.2/hostilenetworks-7.0.2.smod",
-      "sha256": "b9d63ac8e51e99a43b25aa53af438679306c1ec99f7a283f1d31efcd7ed60ee6",
-      "size": 278042
+      "id": "mythicupgrades",
+      "version": "0.3.4",
+      "role": "pure-velocity",
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/mythicupgrades/v0.3.4/mythicupgrades-0.3.4.smod",
+      "sha256": "d2a484126bbb103e52a57b3c76492e49fc3587026f7a5f780cc9203338a87a4e",
+      "size": 1745755
     },
     {
       "id": "ironfurnaces",

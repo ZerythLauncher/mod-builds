@@ -6,6 +6,7 @@ run-name: compat-prototype ${{ github.event.inputs.build || 'e8f7d1528fd33842871
 #
 # The base is store_base.sh's (COMPAT=1 PROTOTYPE=1), exactly as store-base.yml builds a production one, so the
 # mods compile in the same sandbox (scripts/sandbox.sh) beside the same staged game.
+# Velocity probe: samples are the pure-velocity census candidates + controls (see prototype_samples.json).
 on:
   workflow_dispatch:
     inputs:
