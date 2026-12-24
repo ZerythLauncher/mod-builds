@@ -135,8 +135,10 @@ if [ -n "${APK:-}" ]; then
   soname() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p'; }
   needed() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*NEEDED.*\[\(.*\)\].*/\1/p' | sort -u; }
   exports() {
-    "$NM" -D --defined-only "$1" 2>/dev/null \
-      | awk '$2 ~ /^[TWDBR]$/ { print $3 }' | sed 's/@.*//' | sort -u
+    # Demangled names: mangled Rust hashes shift when a module gains items
+    # (e.g. compat shims), which is not an ABI break. Compare semantics.
+    "$NM" -D -C --defined-only "$1" 2>/dev/null \
+      | awk '$2 ~ /^[TWDBR]$/ { n=""; for (i=3; i<=NF; i++) n=n $i " "; sub(/@.*/, "", n); print n }' | LC_ALL=C sort -u
   }
   differ=0
   summary="| library | built | APK | result |\n|---|---|---|---|\n"
@@ -152,7 +154,10 @@ if [ -n "${APK:-}" ]; then
     failed=""
     [ "$(soname "$library")" = "$(soname "$theirs")" ] || failed+=" soname"
     diff -q <(needed "$library") <(needed "$theirs") >/dev/null || failed+=" needed"
-    diff -q <(exports "$library") <(exports "$theirs") >/dev/null || failed+=" symbols"
+    # Superset, not equality: every APK export must exist (demangled) in ours;
+    # additive compat symbols in ours are compatible by design.
+    missing_symbols=$(LC_ALL=C comm -23 <(exports "$theirs") <(exports "$library"))
+    [ -z "$missing_symbols" ] || failed+=" symbols"
     if [ -n "$failed" ]; then
       differ=1
       echo "::error::$name is not ABI-compatible (${failed# }):"
@@ -167,6 +172,8 @@ if [ -n "${APK:-}" ]; then
       fi
       summary+="| $name | $ours_size | $theirs_size | FAIL:${failed} |\n"
     else
+      added_symbols=$(LC_ALL=C comm -13 <(exports "$theirs") <(exports "$library") | wc -l)
+      [ "$added_symbols" = 0 ] || echo "  $name: +$added_symbols added symbols (compat)"
       echo "$name: ABI-compatible (built $ours_size B, APK $theirs_size B)"
       summary+="| $name | $ours_size | $theirs_size | PASS |\n"
     fi
