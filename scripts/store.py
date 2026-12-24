@@ -497,7 +497,8 @@ def write_index(build, gh, out):
 def register(builds, build, nightly, profile, abi, apk=None, date=None, game=None):
     """builds.json with game build `build` for `abi`, first (newest first by date): its Nightly, the Cargo
     profile its APK is built with (a mod is built with the same), and the Nightly's APK the base was checked
-    against. A build already there gets the ABI added, or its row replaced for that ABI."""
+    against. A build already there gets the ABI added, or its row replaced for that ABI; fields of the ABI's
+    row that this registration omits (the `apk` of a re-registration without one) are kept from it."""
     if not BUILD.fullmatch(build) or abi not in TARGETS or profile not in PROFILES:
         raise ValueError(f"not a build to register: {build} {abi} {profile}")
     if apk and not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/releases/download/[\w.+-]+/[\w.+-]+\.apk", apk):
@@ -509,7 +510,9 @@ def register(builds, build, nightly, profile, abi, apk=None, date=None, game=Non
         rows.append(row)
     row.update({k: v for k, v in {"nightly": nightly, "date": date or time.strftime("%Y-%m-%d", time.gmtime()),
                                   "game": game, "profile": profile}.items() if v or k not in row})
-    row.setdefault("abis", {})[abi] = {"target": TARGETS[abi], **({"apk": apk} if apk else {})}
+    abis = row.setdefault("abis", {})
+    row_abi = {**(abis.get(abi) or {}), "target": TARGETS[abi], **({"apk": apk} if apk else {})}
+    abis[abi] = row_abi
     rows.sort(key=lambda b: str(b.get("date") or ""), reverse=True)
     return {"schema": SCHEMA, "builds": rows}
 

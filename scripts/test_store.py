@@ -461,6 +461,12 @@ class Register(unittest.TestCase):
         self.assertEqual(len(again["builds"]), 2)
         self.assertEqual(sorted(again["builds"][0]["abis"]), ["arm64-v8a", "x86_64"])
         self.assertEqual(again["builds"][0]["nightly"], "nightly-1", "kept")
+        # Re-registering an ABI without an APK keeps the one it had; one given replaces it.
+        again = store.register(again, BUILD, None, "quick", "arm64-v8a", None, "2026-11-20")
+        self.assertEqual(again["builds"][0]["abis"]["arm64-v8a"], {"target": "aarch64-linux-android", "apk": self.apk})
+        other = self.apk.replace("arm64-v8a", "other")
+        again = store.register(again, BUILD, None, "quick", "arm64-v8a", other, "2026-11-20")
+        self.assertEqual(again["builds"][0]["abis"]["arm64-v8a"]["apk"], other)
 
     def test_what_is_not_a_build_or_an_apk_off_github_is_refused(self):
         with self.assertRaises(ValueError):

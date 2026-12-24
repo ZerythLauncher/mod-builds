@@ -52,9 +52,12 @@ jobs:
       # The base of this build (store-base.yml): the APK's own Cargo build, which only that workflow writes.
       - uses: actions/cache/restore@v4
         with:
-          key: store2-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
-          # A base from before store2 (built in the runner's environment: each mod's build is slower beside it).
-          restore-keys: store-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
+          # The compat base (store-base.yml compat: true) is the primary base; fall back to the unpatched store2
+          # base, then a base from before store2 (built in the runner's environment: slower beside it).
+          key: store3-${{ inputs.build }}-${{ inputs.abi }}-compat3
+          restore-keys: |
+            store2-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
+            store-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
           fail-on-cache-miss: true
           path: |
             ~/.rustup

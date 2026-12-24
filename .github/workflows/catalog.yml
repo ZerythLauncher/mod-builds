@@ -82,9 +82,12 @@ jobs:
         run: bash scripts/room.sh
       - uses: actions/cache/restore@v4
         with:
-          key: store2-${{ inputs.build || vars.CATALOG_BUILD }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
-          # A base from before store2 (built in the runner's environment: each mod's build is slower beside it).
-          restore-keys: store-${{ inputs.build || vars.CATALOG_BUILD }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
+          # The compat base (store-base.yml compat: true) is the primary base; fall back to the unpatched store2
+          # base, then a base from before store2 (built in the runner's environment: slower beside it).
+          key: store3-${{ inputs.build || vars.CATALOG_BUILD }}-${{ inputs.abi || 'arm64-v8a' }}-compat3
+          restore-keys: |
+            store2-${{ inputs.build || vars.CATALOG_BUILD }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
+            store-${{ inputs.build || vars.CATALOG_BUILD }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
           fail-on-cache-miss: true
           path: |
             ~/.rustup
