@@ -53,17 +53,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # A base built for this build and ABI is restored instead of built again, so a re-dispatch registers it
+      # again without the build (its key is the one cache/save writes).
+      - uses: actions/cache/restore@v4
+        id: base
+        with:
+          key: ${{ inputs.compat && format('store3-{0}-{1}-compat3', inputs.build, inputs.abi) || format('store2-{0}-{1}-{2}', inputs.build, inputs.abi, inputs.profile) }}
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
       # Before the room is made: `room.sh clean` deletes the runner's Android SDK, sdkmanager with it (base.yml
       # installs its tools first too).
       - name: The Android tools
+        if: steps.base.outputs.cache-hit != 'true'
         run: |
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android" \
             --install "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-36" | tail -3
       - name: Make room
+        if: steps.base.outputs.cache-hit != 'true'
         run: bash scripts/room.sh clean
       - name: The game's build
+        if: steps.base.outputs.cache-hit != 'true'
         run: bash scripts/store_base.sh
       - uses: actions/cache/save@v4
+        if: steps.base.outputs.cache-hit != 'true'
         with:
           # store2: built in the sandbox's environment (store_base.sh); a cache's key can't be written twice.
           # A compat build (compat: true) is patched, so it is saved under the compat3 key instead.
