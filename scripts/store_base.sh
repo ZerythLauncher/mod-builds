@@ -14,6 +14,12 @@
 set -euo pipefail
 [[ "${BUILD:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a build: ${BUILD:-}"; exit 1; }
 CHECK=${CHECK:-}
+# COMPAT=1 applies this build's compatibility patches (scripts/compat/<build>/*.patch) before the staging pass, so
+# the pass reads the patched source (a #[replaceable] attribute, a restored hook API) and .unstaged holds it too, so
+# mods written for an older API compile beside the base. Its cache is the compat one, never store2's.
+COMPAT=${COMPAT:-}
+# The checkout this script runs from, which holds the compat patches; the base is built in ~/store.
+repo=$(pwd -P)
 # The profile players' Nightlies are built with (android.yml: `fast`, as releases), or `quick` for tests.
 [[ "${PROFILE:-}" =~ ^(fast|quick)$ ]] || { echo "Not a profile: ${PROFILE:-}"; exit 1; }
 # Dynamic Rust libraries are how arm64 packages the game (official APK:
@@ -21,6 +27,11 @@ CHECK=${CHECK:-}
 # they build without prefer-dynamic (build_apk.py rust_dylib_build()).
 if [ "$ABI" = "arm64-v8a" ]; then LINK_FLAGS="-C prefer-dynamic"; else LINK_FLAGS=""; fi
 triple=$(python3 -I -c 'import os, sys; sys.path.insert(0, "scripts"); import store; print(store.TARGETS[os.environ["ABI"]])')
+# The cache this base belongs in (store-base.yml names the same): a compat base's source is patched, so it must
+# never be written under the production store2 key.
+if [ -n "$COMPAT" ]; then cache_key="store3-${BUILD}-${ABI}-compat3"; else cache_key="store2-${BUILD}-${ABI}-${PROFILE}"; fi
+echo "The base cache key: $cache_key"
+if [ -n "${GITHUB_ENV:-}" ]; then echo "BASE_CACHE_KEY=$cache_key" >> "$GITHUB_ENV"; fi
 root=$HOME/store
 NDK=28.2.13676358
 
@@ -53,7 +64,13 @@ if python3 tools/prebuilt_game.py --help 2>/dev/null | grep -q "stage"; then
   started=$(date +%s)
   # --widen where the game has it: its crates public before the stage pass, as android.yml builds the APK.
   widen=$(python3 tools/prebuilt_game.py stage --help 2>/dev/null | grep -q -- --widen && echo --widen || true)
-  staged=$(python3 tools/prebuilt_game.py stage "$root/staging" $widen | tail -1)
+  if [ -n "$COMPAT" ]; then
+    # The compat patches in the tree the staging pass reads (stage_compat.py wraps prebuilt_game.py's stage and
+    # applies them after --widen, before the pass and the sync .unstaged keeps).
+    staged=$(python3 "$repo/scripts/stage_compat.py" "$root/source" "$repo/scripts/compat/$BUILD" "$root/staging" $widen | tail -1)
+  else
+    staged=$(python3 tools/prebuilt_game.py stage "$root/staging" $widen | tail -1)
+  fi
   rsync -a --delete --exclude .git --exclude target "$staged/" ./
   # The game's crates public, as android.yml builds the APK (Horizon mods name items Sunrise's split made private).
   [ -f tools/android_widen.py ] && python3 tools/android_widen.py .

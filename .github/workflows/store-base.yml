@@ -28,6 +28,10 @@ on:
       apk:
         description: The Nightly's APK for this ABI, on GitHub, to check the game's libraries against
         default: ''
+      compat:
+        description: Build this game build's base with its compatibility patches (scripts/compat/<build>/*.patch)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency: store-base-${{ inputs.build }}-${{ inputs.abi }}
@@ -40,6 +44,8 @@ jobs:
       ABI: ${{ inputs.abi }}
       PROFILE: ${{ inputs.profile }}
       APK: ${{ inputs.apk }}
+      # A compat base is patched before staging (scripts/stage_compat.py); its cache is the compat one, never store2's.
+      COMPAT: ${{ inputs.compat && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +66,8 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           # store2: built in the sandbox's environment (store_base.sh); a cache's key can't be written twice.
-          key: store2-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
+          # A compat build (compat: true) is patched, so it is saved under the compat3 key instead.
+          key: ${{ inputs.compat && format('store3-{0}-{1}-compat3', inputs.build, inputs.abi) || format('store2-{0}-{1}-{2}', inputs.build, inputs.abi, inputs.profile) }}
           path: |
             ~/.rustup
             ~/android
