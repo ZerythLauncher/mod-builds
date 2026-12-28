@@ -25,3 +25,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/clean.py
+      - run: python3 scripts/horizon_clean.py

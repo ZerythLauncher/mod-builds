@@ -1,0 +1,112 @@
+name: horizon-store-base
+run-name: horizon-store-base ${{ inputs.build }} ${{ inputs.abi }}
+# Horizon compile's base for one engine build (a commit of horizon-rust/horizon) and ABI: the engine built for
+# Android by Zeryth-Launcher's horizon_android_sdk.py (scripts/horizon_store_base.sh), kept as this repository's
+# build cache so each Horizon mod's library builds beside it (horizon-mod.yml, horizon-catalog.yml) against the
+# very libraries the APK ships. Given the Nightly's APK, the engine's libraries built here are checked against
+# the APK's first: a mod built beside other ones would not load on the phone. Then the build goes into the
+# store's builds.json, which the game reads.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The engine build (the full commit the APK is built from)
+        required: true
+      abi:
+        description: The ABI
+        default: arm64-v8a
+      profile:
+        description: The Cargo profile the APK is built with
+        type: choice
+        options: [fast]
+        default: fast
+      game:
+        description: The game version the build is
+        default: '26.4.1'
+      launcher:
+        description: The Zeryth-Launcher ref holding the Horizon Android scripts
+        default: feat/horizon-engine-spike
+      nightly:
+        description: The Nightly that ships the build
+        default: ''
+      apk:
+        description: The Nightly's APK for this ABI, on GitHub, to check the engine's libraries against
+        default: ''
+permissions:
+  contents: read
+concurrency: horizon-store-base-${{ inputs.build }}-${{ inputs.abi }}
+jobs:
+  base:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      BUILD: ${{ inputs.build }}
+      ABI: ${{ inputs.abi }}
+      PROFILE: ${{ inputs.profile }}
+      GAME: ${{ inputs.game }}
+      LAUNCHER: ${{ inputs.launcher }}
+      APK: ${{ inputs.apk }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # A base built for this build and ABI is restored instead of built again, so a re-dispatch registers it
+      # again without the build (its key is the one cache/save writes).
+      - uses: actions/cache/restore@v4
+        id: base
+        with:
+          key: horizon-store-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
+      # Before the room is made: `room.sh clean` deletes the runner's Android SDK, sdkmanager with it.
+      - name: The Android tools
+        if: steps.base.outputs.cache-hit != 'true'
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android" \
+            --install "ndk;28.2.13676358" "build-tools;35.0.0" "platforms;android-36" | tail -3
+      - name: Make room
+        if: steps.base.outputs.cache-hit != 'true'
+        run: bash scripts/room.sh clean
+      - name: The engine's build
+        if: steps.base.outputs.cache-hit != 'true'
+        run: bash scripts/horizon_store_base.sh
+      - uses: actions/cache/save@v4
+        if: steps.base.outputs.cache-hit != 'true'
+        with:
+          key: horizon-store-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
+  register:
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # builds.json is written by one job at a time.
+    concurrency:
+      group: horizon-store
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      BUILD: ${{ inputs.build }}
+      ABI: ${{ inputs.abi }}
+      PROFILE: ${{ inputs.profile }}
+      NIGHTLY: ${{ inputs.nightly }}
+      APK: ${{ inputs.apk }}
+      GAME: ${{ inputs.game }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The build in the store
+        run: python3 scripts/horizon_store.py register

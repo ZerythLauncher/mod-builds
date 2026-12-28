@@ -1,0 +1,129 @@
+name: horizon-catalog
+run-name: horizon-catalog ${{ inputs.build }} ${{ inputs.abi || 'arm64-v8a' }}
+# Horizon compile's store, ahead of the players: every native mod in Horizon's catalog
+# (horizon-rust.github.io/horizon-mods, kind native-mod), each version for the build's game, built once for one
+# engine build and ABI beside that build's base (horizon-store-base.yml, which runs first and puts the build in
+# builds.json), so a game finds it in horizon-mods-<build>/index.json and never asks the Compile service for it
+# (scripts/horizon_store.py).
+#
+# The mods are built as horizon-mod.yml builds one: in the sandbox, with a token that can only read; a job that
+# runs nothing of them publishes. A mod already in the index, or failed there for good, is not built again; run
+# it again after the catalog grows.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: The engine build (its full commit), in the store's builds.json
+        required: true
+      abi:
+        description: The ABI to build for
+        default: arm64-v8a
+      rebuild:
+        description: Mods to build again although the index holds them (ids, separated by spaces)
+        default: ''
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+    env:
+      BUILD: ${{ inputs.build }}
+      ABIS: ${{ inputs.abi || 'arm64-v8a' }}
+      REBUILD: ${{ inputs.rebuild }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        name: What the build lacks
+        run: python3 scripts/horizon_store.py plan plan.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: plan.json
+          retention-days: 1
+  # Four runners, each a quarter of the plan (every fourth job).
+  build:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    timeout-minutes: 300
+    env:
+      BUILD: ${{ inputs.build }}
+      ABI: ${{ inputs.abi || 'arm64-v8a' }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+      - name: This runner's quarter of the plan
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 -I -c 'import json,os,sys; p=json.load(open("plan.json")); n=int(os.environ["SHARD"]); json.dump(p[n::4], open("plan.json","w"), indent=1); print(len(p[n::4]), "of", len(p))'
+      - name: The build's profile
+        run: python3 scripts/horizon_store.py env
+      - name: Make room
+        run: bash scripts/room.sh
+      - uses: actions/cache/restore@v4
+        with:
+          key: horizon-store-${{ inputs.build }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
+          fail-on-cache-miss: true
+          path: |
+            ~/.rustup
+            ~/android
+            ~/store/source
+            ~/store/cargo
+      - name: The mods, as the catalog has them
+        run: python3 scripts/horizon_store.py fetch plan.json mods
+      - name: Build
+        env:
+          SANDBOX_SECONDS: '17000'
+        run: bash scripts/horizon_sandbox.sh plan.json mods result
+      # What was built before a stop goes up too: the next run plans only the rest.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.shard }}
+          path: result/
+          retention-days: 1
+          compression-level: 1
+  publish:
+    needs: build
+    if: always() && needs.build.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: horizon-index-${{ inputs.build }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      BUILD: ${{ inputs.build }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: result-*
+          merge-multiple: true
+          path: result/
+      - name: The answers
+        run: python3 scripts/horizon_store.py publish result
+      - name: The index
+        run: python3 scripts/horizon_store.py index
