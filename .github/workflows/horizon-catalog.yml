@@ -78,7 +78,7 @@ jobs:
         run: bash scripts/room.sh
       - uses: actions/cache/restore@v4
         with:
-          key: horizon-store-${{ inputs.build }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
+          key: horizon-store2-${{ inputs.build }}-${{ inputs.abi || 'arm64-v8a' }}-${{ env.PROFILE }}
           fail-on-cache-miss: true
           path: |
             ~/.rustup
