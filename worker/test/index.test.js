@@ -2,7 +2,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createDecipheriv, createHash, generateKeyPairSync, verify } from "node:crypto";
-import worker, { jobOf, seal, repoOf, modJobOf, modSetJobOf, askOf, modsTag, libTag, PER_ADDRESS, MAX_BODY } from "../src/index.js";
+import worker, { jobOf, seal, repoOf, modJobOf, modSetJobOf, askOf, modsTag, libTag, horizonModsTag, horizonAskOf, horizonTitle, PER_ADDRESS, MAX_BODY } from "../src/index.js";
 
 const REPO = "starling-client/mod-builds";
 const COMMIT = "ac874422ed8f892505ff73d67ae486ecfee7a516";
@@ -30,8 +30,11 @@ class GitHub {
   runs = [];
   // mod.yml's runs, apart from build.yml's.
   modRuns = [];
+  // horizon-mod.yml's runs and dispatches.
+  horizonModRuns = [];
   dispatched = [];
   modDispatched = [];
+  horizonModDispatched = [];
   cleanDispatched = [];
   deleted = [];
   calls = 0;
@@ -91,6 +94,7 @@ class GitHub {
     for (const [workflow, dispatched, runs] of [
       ["build.yml", this.dispatched, this.runs],
       ["mod.yml", this.modDispatched, this.modRuns],
+      ["horizon-mod.yml", this.horizonModDispatched, this.horizonModRuns],
       ["clean.yml", this.cleanDispatched, []],
     ]) {
       if (method === "POST" && path === `/actions/workflows/${workflow}/dispatches`) {
@@ -651,4 +655,177 @@ test("a library is in its build's shard by its job's first digit, or in mods-<bu
   assert.equal(libTag(b, "7f.arm64-v8a", 4), `mods-${b}-lib1`);
   assert.equal(libTag(b, "ff.arm64-v8a", 4), `mods-${b}-lib3`);
   assert.equal(libTag(b, "ff.arm64-v8a", undefined), `mods-${b}`);
+});
+
+// Compile h2: Horizon, the same flow against horizon-store and horizon-mods-<build>.
+
+const HORIZON_BUILD = BUILD;
+const hmodBytes = new TextEncoder().encode("PK horizon mod ".repeat(60));
+
+/** The Horizon store with game build BUILD in it, for ARM64 only. */
+function horizonStore() {
+  const listed = { schema: 1, builds: [{ build: HORIZON_BUILD, game: "26.4.1", profile: "fast", abis: { "arm64-v8a": {} } }] };
+  github.assets["horizon-store"] = new Map([["builds.json", new TextEncoder().encode(JSON.stringify(listed))]]);
+  github.assets[horizonModsTag(HORIZON_BUILD)] = new Map();
+}
+
+test("an h2 job is sealed and built, its ask apart from Starling's, and asked again starts nothing", async () => {
+  horizonStore();
+  const first = await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes });
+  assert.equal(first.status, 200);
+  const told = await first.json();
+  const job = await modJobOf(hmodBytes, "arm64-v8a");
+  assert.deepEqual(told, { job, repo: REPO, tag: `horizon-mods-${HORIZON_BUILD}` });
+  assert.equal(github.horizonModDispatched.length, 1);
+  assert.equal(github.modDispatched.length, 0, "never Starling's mod.yml");
+  const { ref, inputs } = github.horizonModDispatched[0];
+  assert.equal(ref, "main");
+  assert.deepEqual(Object.keys(inputs).sort(), ["abi", "ask", "build", "job", "key"]);
+  assert.equal(inputs.ask, await horizonAskOf(HORIZON_BUILD, job));
+  assert.equal(inputs.ask, await horizonAskOf(HORIZON_BUILD, job));
+  const sealed = github.assets.requests.get(`${inputs.ask}.bin`);
+  assert.ok(sealed);
+  const opened = createDecipheriv("aes-256-ctr", Buffer.from(inputs.key.slice(0, 64), "hex"), Buffer.from(inputs.key.slice(64), "hex"));
+  assert.deepEqual(new Uint8Array(Buffer.concat([opened.update(sealed), opened.final()])), hmodBytes);
+  cache.entries.clear();
+  const again = await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, {
+    body: hmodBytes,
+    address: "198.51.100.9",
+  });
+  assert.deepEqual(await again.json(), told);
+  assert.equal(github.horizonModDispatched.length, 1, "nothing new started");
+});
+
+test("an h2 answer in the store, or a failure for good, starts nothing and calls no API", async () => {
+  horizonStore();
+  const job = await modJobOf(hmodBytes, "arm64-v8a");
+  const shelf = github.assets[horizonModsTag(HORIZON_BUILD)];
+  shelf.set(`${job}.json`, new TextEncoder().encode("{}"));
+  const before = github.calls;
+  assert.equal((await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  assert.equal(github.calls, before, "no call to GitHub's API");
+  shelf.clear();
+  const failed = { state: "failed", error: "error[E0425]", settled: true, at: 1 };
+  shelf.set(`${job}.failed.json`, new TextEncoder().encode(JSON.stringify(failed)));
+  assert.equal((await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  assert.equal(github.calls, before, "no call to GitHub's API");
+  assert.equal(github.horizonModDispatched.length, 0);
+});
+
+test("an h2 answer pruned from the store is put back from its index, a library with no row is built again", async () => {
+  horizonStore();
+  const job = await modJobOf(hmodBytes, "arm64-v8a");
+  const shelf = github.assets[horizonModsTag(HORIZON_BUILD)];
+  const row = { state: "done", job, id: "appleskin", source: "a".repeat(64), abi: "arm64-v8a", file: `${job}.so`, library: "libappleskin.so", sha256: "c".repeat(64), size: 9, identity: `${HORIZON_BUILD} appleskin 1.0`, asset: 5 };
+  shelf.set(`${job}.so`, new Uint8Array([1]));
+  shelf.set("index.json", new TextEncoder().encode(JSON.stringify({ schema: 1, build: HORIZON_BUILD, mods: [row], failed: [] })));
+  assert.equal((await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  assert.equal(github.horizonModDispatched.length, 0, "nothing built");
+  const { job: _j, file: _f, asset: _a, ...answer } = row;
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(shelf.get(`${job}.json`))), answer);
+  shelf.delete(`${job}.json`);
+  shelf.set("index.json", new TextEncoder().encode(JSON.stringify({ schema: 1, build: HORIZON_BUILD, mods: [], failed: [] })));
+  assert.equal((await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  assert.equal(github.horizonModDispatched.length, 1, "built again");
+});
+
+test("an h2 failure that may pass is built again", async () => {
+  horizonStore();
+  const job = await modJobOf(hmodBytes, "arm64-v8a");
+  const failed = { state: "failed", error: "GitHub's machine went away.", settled: false, at: 1 };
+  github.assets[horizonModsTag(HORIZON_BUILD)].set(`${job}.failed.json`, new TextEncoder().encode(JSON.stringify(failed)));
+  await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes });
+  assert.equal(github.horizonModDispatched.length, 1);
+});
+
+test("an h2 build or ABI horizon-store doesn't serve is 400, with no API call", async () => {
+  horizonStore();
+  for (const query of [
+    `build=${HORIZON_BUILD}&abi=x86_64`,
+    `build=${"0".repeat(40)}&abi=arm64-v8a`,
+    `build=main&abi=arm64-v8a`,
+    `build=${HORIZON_BUILD}&abi=mips`,
+  ]) {
+    const response = await call("POST", `/h2/mod?${query}`, { body: hmodBytes });
+    assert.equal(response.status, 400, query);
+    assert.match((await response.json()).error, /Update Starling/);
+  }
+  assert.equal(github.calls, 0);
+  assert.equal(github.horizonModDispatched.length, 0);
+});
+
+test("an h2 set job dispatches set 1 under modSetJobOf's job", async () => {
+  horizonStore();
+  const frame = (...packages) =>
+    Buffer.concat(packages.flatMap((p) => [Buffer.from([p.length >>> 24, (p.length >>> 16) & 255, (p.length >>> 8) & 255, p.length & 255]), p]));
+  const body = frame(Buffer.from("first package"), Buffer.from("second package"));
+  const response = await call("POST", `/h2/mods?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body });
+  assert.equal(response.status, 200);
+  const told = await response.json();
+  assert.deepEqual(told, { job: await modSetJobOf(body, "arm64-v8a"), repo: REPO, tag: `horizon-mods-${HORIZON_BUILD}` });
+  assert.equal(github.horizonModDispatched.length, 1);
+  const { ref, inputs } = github.horizonModDispatched[0];
+  assert.equal(ref, "main");
+  assert.deepEqual(Object.keys(inputs).sort(), ["abi", "ask", "build", "job", "key", "set"]);
+  assert.equal(inputs.set, "1");
+  assert.equal(inputs.ask, await horizonAskOf(HORIZON_BUILD, told.job));
+  // One package is no set.
+  const wrong = await call("POST", `/h2/mods?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: frame(Buffer.from("one package")) });
+  assert.equal(wrong.status, 400);
+  assert.match((await wrong.json()).error, /not a set of mods/);
+});
+
+test("an h2 job long in coming: queued, building, done, failed, or lost", async () => {
+  horizonStore();
+  const shelf = github.assets[horizonModsTag(HORIZON_BUILD)];
+  const { job } = await (await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).json();
+  assert.equal((await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json()).state, "queued");
+  github.horizonModRuns = [{ display_title: horizonTitle(HORIZON_BUILD, job), status: "in_progress", run_started_at: new Date().toISOString() }];
+  cache.entries.clear();
+  assert.equal((await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json()).state, "building");
+  // Its run gone without an answer, its request asked long ago: lost, and the request goes.
+  github.horizonModRuns = [];
+  cache.entries.clear();
+  const ask = await horizonAskOf(HORIZON_BUILD, job);
+  github.created.set(`requests/${ask}.bin`, new Date(Date.now() - 900e3).toISOString());
+  assert.deepEqual(await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json(), {
+    state: "failed",
+    error: "The build on GitHub did not finish. Try again.",
+    settled: false,
+  });
+  assert.deepEqual(github.deleted, [`requests/${ask}.bin`]);
+  // Done: the answer the store has.
+  const done = { state: "done", sha256: "c".repeat(64), size: 9 };
+  shelf.set(`${job}.json`, new TextEncoder().encode(JSON.stringify(done)));
+  assert.deepEqual(await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json(), done);
+  // A settled failure the store holds.
+  const otherJob = `${"e".repeat(32)}.arm64-v8a`;
+  shelf.set(`${otherJob}.failed.json`, new TextEncoder().encode(JSON.stringify({ state: "failed", error: "error[E0425]", settled: true, at: 1 })));
+  assert.deepEqual(await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${otherJob}`)).json(), {
+    state: "failed",
+    error: "error[E0425]",
+    settled: true,
+  });
+});
+
+test("Starling's routes ignore Horizon builds, and the same mod asked at v2 and h2 does not collide", async () => {
+  horizonStore();
+  // Only in horizon-store: Starling's route does not serve it.
+  const ignored = await call("POST", `/v2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes });
+  assert.equal(ignored.status, 400);
+  // Both stores have it: two different asks, two distinct sealed assets.
+  github.assets.store = new Map([["builds.json", new TextEncoder().encode(JSON.stringify({ schema: 1, builds: [{ build: HORIZON_BUILD, nightly: "nightly-2026-11-20", abis: { "arm64-v8a": {} } }] }))]]);
+  github.assets[modsTag(HORIZON_BUILD)] = new Map();
+  assert.equal((await call("POST", `/v2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  assert.equal((await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).status, 200);
+  const job = await modJobOf(hmodBytes, "arm64-v8a");
+  const starlingAsk = await askOf(HORIZON_BUILD, job);
+  const horizonAsk = await horizonAskOf(HORIZON_BUILD, job);
+  assert.notEqual(starlingAsk, horizonAsk);
+  assert.ok(github.assets.requests.has(`${starlingAsk}.bin`));
+  assert.ok(github.assets.requests.has(`${horizonAsk}.bin`));
+  const bins = [...github.assets.requests.keys()].filter((n) => n.endsWith(".bin"));
+  assert.equal(bins.length, 2, "two distinct .bin files");
+  assert.equal(github.modDispatched.length, 1);
+  assert.equal(github.horizonModDispatched.length, 1);
 });

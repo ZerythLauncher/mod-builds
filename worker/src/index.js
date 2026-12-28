@@ -49,6 +49,9 @@ const REQUESTS = "requests";
 const RESULTS = "results";
 // The store's own release: builds.json, every game build the store serves (scripts/store.py).
 const STORE = "store";
+// Horizon's store (scripts/horizon_store.py): its builds.json and builds' own releases.
+const HORIZON_STORE = "horizon-store";
+const HORIZON_MOD_WORKFLOW = "horizon-mod.yml";
 // A build's index in its mods-<build> release (scripts/store.py INDEX).
 const INDEX = "index.json";
 
@@ -119,6 +122,18 @@ export default {
         MOD_JOB.test(parts[3])
       ) {
         return await modStatus(parts[2], parts[3], env, ctx);
+      }
+      if (request.method === "POST" && url.pathname === "/h2/mod") return await horizonModBuild(request, url, env, ctx);
+      if (request.method === "POST" && url.pathname === "/h2/mods") return await horizonModSetBuild(request, url, env, ctx);
+      if (
+        request.method === "GET" &&
+        parts.length === 4 &&
+        parts[0] === "h2" &&
+        parts[1] === "mod" &&
+        BUILD.test(parts[2]) &&
+        MOD_JOB.test(parts[3])
+      ) {
+        return await horizonModStatus(parts[2], parts[3], env, ctx);
       }
       return answer(404, { error: NOT_HERE });
     } catch (e) {
@@ -324,6 +339,96 @@ async function modStatus(build, job, env, ctx) {
   return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
 }
 
+/** Horizon compile: the same flow as modBuild, against horizon-store and horizon-mods-<build>. */
+async function horizonModBuild(request, url, env, ctx) {
+  const build = url.searchParams.get("build") ?? "";
+  const abi = url.searchParams.get("abi") ?? "";
+  if (!BUILD.test(build) || !ABIS.includes(abi)) return answer(400, { error: NO_SUCH_BUILD });
+  const body = await bodyOf(request);
+  if (!body) return answer(413, { error: "That is too big to compile." });
+  const known = (await horizonBuilds()).find((b) => b.build === build);
+  if (!known?.abis?.[abi]) return answer(400, { error: NO_SUCH_BUILD });
+  const job = await modJobOf(body, abi);
+  const tag = horizonModsTag(build);
+  const told = { job, repo: REPO, tag };
+  if (await horizonBuiltAnswer(env, ctx, build, job)) return answer(200, told);
+  const failure = await jsonIn(tag, `${job}.failed.json`);
+  if (failure?.settled) return answer(200, told);
+  const ask = await horizonAskOf(build, job);
+  if (await there(REQUESTS, `${ask}.bin`)) return answer(200, told);
+
+  const limited = await limit(request, ctx);
+  if (limited) return limited;
+
+  const { sealed, key } = await seal(body);
+  // Two games asking at once: the second upload finds the first's, and builds nothing.
+  if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  await github(env, "POST", `/actions/workflows/${HORIZON_MOD_WORKFLOW}/dispatches`, {
+    ref: "main",
+    inputs: { build, abi, job, ask, key },
+  });
+  return answer(200, told);
+}
+
+/** Horizon compile's set job: the same as modSetBuild, against horizon-store and horizon-mods-<build>. */
+async function horizonModSetBuild(request, url, env, ctx) {
+  const build = url.searchParams.get("build") ?? "";
+  const abi = url.searchParams.get("abi") ?? "";
+  if (!BUILD.test(build) || !ABIS.includes(abi)) return answer(400, { error: NO_SUCH_BUILD });
+  const body = await bodyOf(request);
+  if (!body) return answer(413, { error: "That is too big to compile." });
+  const job = await modSetJobOf(body, abi);
+  if (!job) return answer(400, { error: "That is not a set of mods: two packages or more, each once." });
+  const known = (await horizonBuilds()).find((b) => b.build === build);
+  if (!known?.abis?.[abi]) return answer(400, { error: NO_SUCH_BUILD });
+  const tag = horizonModsTag(build);
+  const told = { job, repo: REPO, tag };
+  if (await horizonBuiltAnswer(env, ctx, build, job)) return answer(200, told);
+  const failure = await jsonIn(tag, `${job}.failed.json`);
+  if (failure?.settled) return answer(200, told);
+  const ask = await horizonAskOf(build, job);
+  if (await there(REQUESTS, `${ask}.bin`)) return answer(200, told);
+
+  const limited = await limit(request, ctx);
+  if (limited) return limited;
+
+  const { sealed, key } = await seal(body);
+  // Two games asking at once: the second upload finds the first's, and builds nothing.
+  if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  await github(env, "POST", `/actions/workflows/${HORIZON_MOD_WORKFLOW}/dispatches`, {
+    ref: "main",
+    inputs: { build, abi, job, ask, key, set: "1" },
+  });
+  return answer(200, told);
+}
+
+/** Where a Horizon job stands: the same as modStatus, against horizon-store and horizon-mods-<build>. */
+async function horizonModStatus(build, job, env, ctx) {
+  const tag = horizonModsTag(build);
+  const done = await horizonBuiltAnswer(env, ctx, build, job);
+  if (done) return answer(200, done);
+  const ask = await horizonAskOf(build, job);
+  if (await there(REQUESTS, `${ask}.bin`)) {
+    const run = await running(job, env, ctx, true, HORIZON_MOD_WORKFLOW, horizonTitle(build, job));
+    if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
+    if (run) return answer(200, run);
+    const asset = (await assets(env, ctx, REQUESTS)).find((a) => a.name === `${ask}.bin`);
+    const since = asset ? Date.parse(asset.created_at) / 1000 : now();
+    if (now() - since <= LOST_SECONDS) {
+      // Asked a moment ago: GitHub lists a run a little after it is asked for.
+      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, HORIZON_MOD_WORKFLOW)).queued.length });
+    }
+    if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
+    return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
+  }
+  const failure = await jsonIn(tag, `${job}.failed.json`);
+  if (failure) {
+    const { state, error, settled } = failure;
+    return answer(200, { state, error, settled: Boolean(settled) });
+  }
+  return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
+}
+
 /**
  * The answer of a v2 job built for `build`, or null when it must be built (again). A game waits for its
  * `<job>.json` in the store and reads nothing else (Starling 0.9.2 and before), so a library whose answer the
@@ -337,6 +442,26 @@ async function builtAnswer(env, ctx, build, job, shards) {
   const done = await jsonIn(tag, `${job}.json`);
   if (done) return done;
   if (!(await there(libTag(build, job, shards), `${job}.so`))) return null;
+  const index = await jsonIn(tag, INDEX);
+  const row = Array.isArray(index?.mods) ? index.mods.find((r) => r?.job === job && r?.state === "done") : null;
+  if (!row) return null;
+  const { job: _job, file: _file, asset: _asset, ...answerOf } = row;
+  try {
+    await upload(env, ctx, tag, `${job}.json`, new TextEncoder().encode(JSON.stringify(answerOf)));
+  } catch (e) {
+    // The release full, or GitHub out of reach: built again, and its publish makes room.
+    console.log(`put back ${job}.json: ${e}`);
+    return null;
+  }
+  return answerOf;
+}
+
+/** Horizon's builtAnswer: its release holds both answer and library (no shards). */
+async function horizonBuiltAnswer(env, ctx, build, job) {
+  const tag = horizonModsTag(build);
+  const done = await jsonIn(tag, `${job}.json`);
+  if (done) return done;
+  if (!(await there(tag, `${job}.so`))) return null;
   const index = await jsonIn(tag, INDEX);
   const row = Array.isArray(index?.mods) ? index.mods.find((r) => r?.job === job && r?.state === "done") : null;
   if (!row) return null;
@@ -381,9 +506,31 @@ function modTitle(build, job) {
   return `mod ${job} ${build}`;
 }
 
+/** The release of Horizon game build `build` in its store: its index.json and its mods' libraries. */
+export function horizonModsTag(build) {
+  return `horizon-mods-${build}`;
+}
+
+/** The sealed request's name for a Horizon job in `requests`, apart from Starling's. */
+export async function horizonAskOf(build, job) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`hmod ${build} ${job}`));
+  return hex(new Uint8Array(digest)).slice(0, 32);
+}
+
+/** horizon-mod.yml's run-name for a job, which the line is read by. */
+export function horizonTitle(build, job) {
+  return `hmod ${job} ${build}`;
+}
+
 /** store/builds.json's builds, newest first; none while the store has none. */
 async function builds() {
   const listed = await jsonIn(STORE, "builds.json", { cf: { cacheTtl: 300, cacheEverything: true } });
+  return Array.isArray(listed?.builds) ? listed.builds : [];
+}
+
+/** horizon-store/builds.json's builds, newest first; none while the store has none. */
+async function horizonBuilds() {
+  const listed = await jsonIn(HORIZON_STORE, "builds.json", { cf: { cacheTtl: 300, cacheEverything: true } });
   return Array.isArray(listed?.builds) ? listed.builds : [];
 }
 
