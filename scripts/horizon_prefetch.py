@@ -142,7 +142,7 @@ def _version_matches(version: str, requirement: str) -> bool:
         return True
     want = req.split("-", 1)[0].split("+", 1)[0]
     parts = want.split(".")
-    if len(parts) < 2 or not all(part.isdigit() for part in parts):
+    if not 1 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
         return False
     got = version.split("-", 1)[0].split("+", 1)[0].split(".")
     try:
@@ -150,10 +150,16 @@ def _version_matches(version: str, requirement: str) -> bool:
     except ValueError:
         return False
     need = [int(part) for part in parts]
+    if len(need) == 1:
+        return len(numbers) >= 1 and numbers[0] == need[0]
+    if len(numbers) < 2:
+        return False
     if need[0] == 0:
-        return len(numbers) >= 2 and numbers[0] == 0 and numbers[1] == need[1] and (
-            len(need) < 3 or numbers[2] >= need[2])
-    return numbers[0] == need[0] and (len(need) < 2 or (len(numbers) > 1 and numbers[1] >= need[1]))
+        if numbers[0] != 0 or numbers[1] != need[1]:
+            return False
+    elif numbers[0] != need[0] or numbers[1] < need[1]:
+        return False
+    return len(need) < 3 or (len(numbers) >= 3 and numbers[2] >= need[2])
 
 
 def resolve_mod_dependencies(mods: pathlib.Path, json_fetch=_default_json,

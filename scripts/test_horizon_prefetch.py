@@ -63,6 +63,19 @@ clock-helper = { package = "real-clock-helper", version = "1.2" }
         self.assertEqual(sorted(dep["package"] for dep in deps.values()),
                          ["fancy-regex", "real-clock-helper", "wat", "wgpu"])
 
+    def test_semver_requirement_matching(self):
+        matches = horizon_prefetch._version_matches
+        self.assertTrue(matches("0.14.7", "^0.14.1"))
+        self.assertTrue(matches("0.29.2-h4", "^0.29.2-h1"))
+        self.assertTrue(matches("0.2.0", "^0.2"))
+        self.assertTrue(matches("1.4.2", "^1"))
+        self.assertFalse(matches("1.4.2", "^0.14.1"))
+        self.assertFalse(matches("0.13.9", "^0.14.1"))
+        self.assertFalse(matches("2.0.0", "^1.4"))
+        self.assertFalse(matches("1.3.9", "^1.4"))
+        self.assertTrue(matches("1.5.0", "^1.4"))
+        self.assertFalse(matches("0.14.0", "^0.14.1"))
+
     def test_native_manifest_dependencies_are_fetched_and_verified(self):
         def dep_hmod(mod_id, version, deps=""):
             return hmod({
