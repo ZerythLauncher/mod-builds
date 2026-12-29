@@ -104,6 +104,36 @@ def mod_of(folder):
     return manifest["id"], manifest["version"]
 
 
+def dependency_packages(packages: list[pathlib.Path], mods: pathlib.Path) -> list[pathlib.Path]:
+    """Native-mod dependencies of `packages`, recursively, from mods/deps/<id>.hmod."""
+    result, seen = [], set()
+
+    def visit(path: pathlib.Path):
+        try:
+            with zipfile.ZipFile(path) as archive:
+                manifest = tomllib.loads(archive.read("horizon-mod.toml").decode("utf-8"))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            return
+        deps = manifest.get("dependencies") or {}
+        if not isinstance(deps, dict):
+            return
+        for dep_id, spec in deps.items():
+            if isinstance(spec, dict) and spec.get("optional"):
+                continue
+            if dep_id in seen:
+                continue
+            seen.add(dep_id)
+            dep = mods / "deps" / f"{dep_id}.hmod"
+            if not dep.is_file():
+                raise Refused(f"depends on native mod {dep_id}, whose package is unavailable")
+            result.append(dep)
+            visit(dep)
+
+    for package in packages:
+        visit(package)
+    return result
+
+
 def set_source(digests):
     """A set job's source: the SHA-256 of its packages' SHA-256s, sorted and joined by newlines. Its job is
     `store.job_of` it, as a package's is."""
@@ -153,8 +183,12 @@ def build_one(row, mods, source, result, build, profile):
             status["mods"] = members
             status["versions"] = versions
         mod = MIXINS if together else members[0]
+        build_packages = list(packages)
+        for dep in dependency_packages(packages, mods):
+            if dep not in build_packages:
+                build_packages.append(dep)
         command = [sys.executable, str(source / "tools" / "horizon_android_sdk.py"), "mods",
-                   str(out), *(str(package) for package in packages), "--profile", profile, "--abi", abi]
+                   str(out), *(str(package) for package in build_packages), "--profile", profile, "--abi", abi]
         env = {**os.environ, "HORIZON_GAME_BUILD_ID": build}
         try:
             done = subprocess.run(command, cwd=source, env=env, capture_output=True, text=True, timeout=SECONDS)
@@ -191,8 +225,11 @@ def build_one(row, mods, source, result, build, profile):
         shutil.copyfile(out / name, library)
         if store.sha256_of(library) != made.get("sha256"):
             raise ValueError("the library is not the one its record says")
-        return said(result, job, {**status, "state": "done", "library": name, "identity": identity,
-                                  "sha256": store.sha256_of(library), "size": library.stat().st_size})
+        done = {**status, "state": "done", "library": name, "identity": identity,
+                "sha256": store.sha256_of(library), "size": library.stat().st_size}
+        if isinstance(made.get("mods"), list):
+            done["mods"] = sorted(str(m) for m in made["mods"])
+        return said(result, job, done)
     except Refused as e:
         return said(result, job, {**status, "state": "failed", "error": f"This mod {e}.", "settled": True})
     except (OSError, ValueError, KeyError) as e:

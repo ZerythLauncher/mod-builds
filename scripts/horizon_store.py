@@ -161,7 +161,7 @@ def about_of(status, job):
     # A set job's library (the mods with mixins a game has on, built together) says the mods it
     # holds; the game's Compile reads them to know which of its mods the library plays.
     held = status.get("mods")
-    if mod == "mixins" and isinstance(held, list) and len(held) >= 2 and len(set(held)) == len(held) \
+    if isinstance(held, list) and len(held) >= 2 and len(set(held)) == len(held) \
             and all(isinstance(m, str) and ID.fullmatch(m) for m in held):
         about["mods"] = held
     return about

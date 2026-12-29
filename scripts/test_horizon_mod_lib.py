@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -66,15 +67,29 @@ HORIZON_SDK = textwrap.dedent(
             sys.exit(2)
         if "src/hang.rs" in names:
             time.sleep(10)
-        mods.append((manifest["id"], manifest["version"], names))
+        mods.append((manifest["id"], manifest["version"], names, manifest))
     if "--check" in opts:
         sys.exit(0)
     out.mkdir(parents=True)
-    if len(mods) > 1:
+    member_ids = {m[0] for m in mods}
+    dep_ids = set()
+    for _, _, _, manifest in mods:
+        deps = manifest.get("dependencies") or {}
+        if isinstance(deps, dict):
+            for dep_id, spec in deps.items():
+                if isinstance(spec, dict) and spec.get("optional"):
+                    continue
+                if dep_id in member_ids:
+                    dep_ids.add(dep_id)
+    if len(mods) > 1 and dep_ids:
+        targets = [m for m in mods if m[0] not in dep_ids]
+        assert len(targets) == 1, targets
+        mod, version = targets[0][0], targets[0][1]
+    elif len(mods) > 1:
         mod, version = "mixins", "set-1"
     else:
         mod, version = mods[0][0], mods[0][1]
-    marks = [n for _, _, names in mods for n in names]
+    marks = [n for _, _, names, _ in mods for n in names]
     if "src/bad_identity.rs" in marks:
         identity = f"{'0' * 40} {mod} {version} 1.92.0"
     elif "src/bad_version.rs" in marks:
@@ -87,9 +102,11 @@ HORIZON_SDK = textwrap.dedent(
     native = out / "horizon-native-mods" / mod
     native.mkdir(parents=True)
     (native / "horizon-mod.toml").write_text(f"id = '{mod}'\nversion = '{version}'\n[native]\n")
-    (out / "native-mods.json").write_text(json.dumps({"libraries": [
-        {"file": name, "sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
-         "kind": "mod", "mod": mod, "identity": identity}]}))
+    record = {"file": name, "sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+              "kind": "mod", "mod": mod, "identity": identity}
+    if len(mods) > 1:
+        record["mods"] = sorted(m[0] for m in mods)
+    (out / "native-mods.json").write_text(json.dumps({"libraries": [record]}))
     """.replace("RUST_RELEASE", RUST)
 )
 
@@ -126,6 +143,28 @@ class Builds(unittest.TestCase):
         self.assertEqual(status["sha256"], hashlib.sha256(library.read_bytes()).hexdigest())
         self.assertEqual(status["size"], library.stat().st_size)
         self.assertTrue((self.result / f"{job}.status.json").is_file())
+
+    def test_native_dependencies_are_built_into_the_target_library(self):
+        target_manifest = (
+            "id = 'hub_atlas'\nversion = '0.4.1-hub.4'\napi = '0.2'\n[native]\ngame = '26.4'\n"
+            "[dependencies]\nserverkeys = { version = '^0.14.1' }\n")
+        dep_manifest = "id = 'serverkeys'\nversion = '0.14.7'\napi = '0.2'\n[native]\ngame = '26.4'\n"
+        target = hmod({"horizon-mod.toml": target_manifest, "src/lib.rs": "pub fn hooks() {}"})
+        dep = hmod({"horizon-mod.toml": dep_manifest, "src/lib.rs": "pub fn hooks() {}"})
+        deps = self.mods / "deps"
+        deps.mkdir()
+        (deps / "serverkeys.hmod").write_bytes(dep)
+        status, job = self.build(target)
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["id"], "hub_atlas")
+        self.assertEqual(status["mods"], ["hub_atlas", "serverkeys"])
+        self.assertEqual(status["library"], "libhub_atlas.so")
+        self.assertEqual((self.result / f"{job}.so").read_bytes(), b"ELF arm64-v8a hub_atlas")
+        # A missing dependency package is refused for good rather than silently skipped.
+        shutil.rmtree(deps)
+        status, _ = self.build(target)
+        self.assertEqual((status["state"], status["settled"]), ("failed", True), status)
+        self.assertIn("depends on native mod serverkeys", status["error"])
 
     def test_a_wrong_identity_is_not_a_library(self):
         for marker in ("src/bad_identity.rs", "src/bad_version.rs"):

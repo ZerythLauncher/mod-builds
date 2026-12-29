@@ -63,6 +63,71 @@ clock-helper = { package = "real-clock-helper", version = "1.2" }
         self.assertEqual(sorted(dep["package"] for dep in deps.values()),
                          ["fancy-regex", "real-clock-helper", "wat", "wgpu"])
 
+    def test_native_manifest_dependencies_are_fetched_and_verified(self):
+        def dep_hmod(mod_id, version, deps=""):
+            return hmod({
+                "horizon-mod.toml": f"id = '{mod_id}'\nversion = '{version}'\napi = '0.2'\n"
+                                    "[native]\ngame = '26.4.1'\n" + deps,
+            })
+
+        serverkeys = dep_hmod("serverkeys", "0.14.7")
+        litematica = dep_hmod("litematica", "0.29.2-h4",
+                              "[dependencies]\nchesttracker = { version = '^2.8', optional = true }\n")
+        import hashlib
+        catalog = {"projects": [
+            {"id": "serverkeys", "versions": [
+                {"version": "0.14.0", "game": "26.4.1", "file": {
+                    "url": "https://example.test/serverkeys-old.hmod",
+                    "sha256": "0" * 64, "size": len(serverkeys)}},
+                {"version": "0.14.7", "game": "26.4.1", "file": {
+                    "url": "https://example.test/serverkeys.hmod",
+                    "sha256": hashlib.sha256(serverkeys).hexdigest(), "size": len(serverkeys)}}]},
+            {"id": "litematica", "versions": [
+                {"version": "0.29.2-h4", "game": "26.4.1", "file": {
+                    "url": "https://example.test/litematica.hmod",
+                    "sha256": hashlib.sha256(litematica).hexdigest(), "size": len(litematica)}}]},
+        ]}
+        bodies = {
+            "https://example.test/serverkeys.hmod": serverkeys,
+            "https://example.test/litematica.hmod": litematica,
+        }
+
+        with tempfile.TemporaryDirectory() as temp:
+            mods = pathlib.Path(temp)
+            (mods / "hub_atlas.hmod").write_bytes(hmod({
+                "horizon-mod.toml": "id = 'hub_atlas'\nversion = '0.4.1'\napi = '0.2'\n"
+                                    "[native]\ngame = '26.4.1'\n"
+                                    "[dependencies]\nserverkeys = { version = '^0.14.1' }\n",
+            }))
+            (mods / "litematica_printer.hmod").write_bytes(hmod({
+                "horizon-mod.toml": "id = 'litematica_printer'\nversion = '7.2.3-h2'\napi = '0.2'\n"
+                                    "[native]\ngame = '26.4.1'\n"
+                                    "[dependencies]\nlitematica = '^0.29.2-h1'\n",
+            }))
+            fetched = horizon_prefetch.resolve_mod_dependencies(
+                mods, json_fetch=lambda url: catalog, bytes_fetch=lambda url: bodies[url])
+            self.assertEqual(fetched, 2)
+            deps = mods / "deps"
+            self.assertEqual((deps / "serverkeys.hmod").read_bytes(), serverkeys)
+            self.assertEqual((deps / "litematica.hmod").read_bytes(), litematica)
+            self.assertFalse((deps / "chesttracker.hmod").exists())
+
+        # Optional-only dependencies never need the catalog; a bad checksum is not written.
+        def wrong_bytes(url):
+            return b"wrong"
+        with tempfile.TemporaryDirectory() as temp:
+            mods = pathlib.Path(temp)
+            (mods / "bad.hmod").write_bytes(hmod({
+                "horizon-mod.toml": "id = 'bad'\nversion = '1.0.0'\napi = '0.2'\n"
+                                    "[native]\ngame = '26.4.1'\n"
+                                    "[dependencies]\nserverkeys = '^0.14.1'\n",
+            }))
+            with self.assertRaises(RuntimeError) as caught:
+                horizon_prefetch.resolve_mod_dependencies(
+                    mods, json_fetch=lambda url: catalog, bytes_fetch=wrong_bytes)
+            self.assertIn("checksum mismatch", str(caught.exception))
+            self.assertFalse((mods / "deps" / "serverkeys.hmod").exists())
+
     def test_prefetch_runs_cargo_fetch_with_the_store_cargo_home(self):
         calls = []
 

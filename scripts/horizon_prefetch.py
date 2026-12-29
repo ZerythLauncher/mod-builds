@@ -6,12 +6,15 @@ crates the engine itself does not: this trusted step reads every Cargo.toml in t
 archives, keeps the registry dependencies (never path/git/workspace or the SDK), and asks Cargo
 to fetch them into the same Cargo home the sandbox sees. It runs no mod code.
 """
+import hashlib
+import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.request
 import zipfile
 
 SKIP_PACKAGES = ("horizon-mod-api", "horizon-mod-points", "horizon-mod-vocab", "horizon-internals",
@@ -95,6 +98,153 @@ def cargo_manifest(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+CATALOG_URL = "https://horizon-rust.github.io/horizon-mods/index.json"
+CATALOG_CACHE = pathlib.Path("/tmp/horizon-mods-catalog.json")
+
+
+def manifest_of(path: pathlib.Path) -> dict:
+    with zipfile.ZipFile(path) as archive:
+        return tomllib.loads(archive.read("horizon-mod.toml").decode("utf-8"))
+
+
+def required_mod_deps(manifest: dict) -> list[str]:
+    deps = manifest.get("dependencies") or {}
+    if not isinstance(deps, dict):
+        return []
+    out = []
+    for dep_id, spec in deps.items():
+        if isinstance(spec, dict) and spec.get("optional"):
+            continue
+        if isinstance(dep_id, str) and dep_id:
+            out.append(dep_id)
+    return out
+
+
+def _default_json(url: str):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "horizon-mod-builds"}),
+                                timeout=60) as response:
+        return json.loads(response.read())
+
+
+def _default_bytes(url: str) -> bytes:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "horizon-mod-builds"}),
+                                timeout=120) as response:
+        return response.read()
+
+
+def _version_matches(version: str, requirement: str) -> bool:
+    """A small semver caret/range check for catalog requirements such as '^0.14.1'."""
+    req = requirement.strip()
+    if not req or req == "*":
+        return True
+    req = req.lstrip("^=~")
+    if req.startswith((">", "<")):
+        return True
+    want = req.split("-", 1)[0].split("+", 1)[0]
+    parts = want.split(".")
+    if len(parts) < 2 or not all(part.isdigit() for part in parts):
+        return False
+    got = version.split("-", 1)[0].split("+", 1)[0].split(".")
+    try:
+        numbers = [int(part) for part in got]
+    except ValueError:
+        return False
+    need = [int(part) for part in parts]
+    if need[0] == 0:
+        return len(numbers) >= 2 and numbers[0] == 0 and numbers[1] == need[1] and (
+            len(need) < 3 or numbers[2] >= need[2])
+    return numbers[0] == need[0] and (len(need) < 2 or (len(numbers) > 1 and numbers[1] >= need[1]))
+
+
+def resolve_mod_dependencies(mods: pathlib.Path, json_fetch=_default_json,
+                             bytes_fetch=_default_bytes) -> int:
+    """Fetch non-optional manifest `[dependencies]` packages from Horizon's catalog into mods/deps/."""
+    needed = []
+    seen_roots = set()
+    def scan(path: pathlib.Path):
+        try:
+            manifest = manifest_of(path)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            return
+        game = (manifest.get("native") or {}).get("game") if isinstance(manifest.get("native"), dict) else None
+        for dep_id, spec in (manifest.get("dependencies") or {}).items():
+            if isinstance(spec, dict) and spec.get("optional"):
+                continue
+            needed.append((dep_id, spec, game, path))
+    for path in sorted(mods.glob("*.hmod")):
+        scan(path)
+    if not needed:
+        return 0
+    try:
+        catalog = json_fetch(CATALOG_URL)
+    except Exception as error:
+        raise RuntimeError(f"Horizon catalog unavailable: {error}") from error
+    projects = {p.get("id"): p for p in (catalog.get("projects") or []) if isinstance(p, dict)}
+    deps_dir = mods / "deps"
+    deps_dir.mkdir(exist_ok=True)
+    fetched = 0
+    processed = set()
+    while needed:
+        dep_id, spec, game, origin = needed.pop(0)
+        if dep_id in processed:
+            continue
+        processed.add(dep_id)
+        target = deps_dir / f"{dep_id}.hmod"
+        if target.is_file():
+            # Validate existing file opens; still scan it for transitive dependencies.
+            try:
+                manifest = manifest_of(target)
+                for nested_id, nested_spec in (manifest.get("dependencies") or {}).items():
+                    if not (isinstance(nested_spec, dict) and nested_spec.get("optional")):
+                        needed.append((nested_id, nested_spec, manifest.get("native", {}).get("game"), target))
+            except Exception:
+                pass
+            continue
+        project = projects.get(dep_id)
+        if not project:
+            print(f"prefetch: {origin.name}: dependency {dep_id} is not in the Horizon catalog",
+                  file=sys.stderr)
+            continue
+        requirement = spec if isinstance(spec, str) else (spec or {}).get("version", "^0")
+        file = None
+        for version in project.get("versions") or []:
+            if game and version.get("game") not in (None, game):
+                continue
+            if not _version_matches(str(version.get("version", "")), str(requirement)):
+                continue
+            candidate = version.get("file") or {}
+            if str(candidate.get("url", "")).startswith("https://") and candidate.get("sha256"):
+                file = candidate
+                break
+        if not file:
+            # Fall back to the newest version for the game.
+            for version in project.get("versions") or []:
+                if not game or version.get("game") in (None, game):
+                    file = version.get("file")
+                    break
+        if not file:
+            raise RuntimeError(f"{origin.name}: no package for dependency {dep_id}")
+        try:
+            body = bytes_fetch(file["url"])
+        except Exception as error:
+            raise RuntimeError(f"{origin.name}: could not fetch dependency {dep_id}: {error}") from error
+        got = hashlib.sha256(body).hexdigest()
+        if got != str(file.get("sha256", "")).lower():
+            raise RuntimeError(f"{origin.name}: dependency {dep_id} checksum mismatch")
+        target.write_bytes(body)
+        fetched += 1
+        print(f"prefetch: {origin.name}: dependency {dep_id} fetched", flush=True)
+        # Scan the fetched package for transitive dependencies.
+        try:
+            manifest = manifest_of(target)
+            for nested_id, nested_spec in (manifest.get("dependencies") or {}).items():
+                if not (isinstance(nested_spec, dict) and nested_spec.get("optional")):
+                    needed.append((nested_id, nested_spec, manifest.get("native", {}).get("game"), target))
+        except Exception:
+            pass
+    return fetched
+
+
 def cargo_env(root: pathlib.Path) -> dict:
     env = dict(os.environ)
     cargo_home = root / "store" / "cargo"
@@ -107,9 +257,14 @@ def cargo_env(root: pathlib.Path) -> dict:
 
 
 def prefetch(mods: pathlib.Path, root: pathlib.Path, runner=subprocess.run) -> int:
-    """Fetch each mod's missing registry crates; returns how many fetches succeeded."""
+    """Fetch each mod's missing registry crates (and native-mod dependencies) first."""
+    resolve_mod_dependencies(mods)
     fetched = 0
-    for path in sorted(mods.glob("*.hmod")):
+    paths = sorted(mods.glob("*.hmod"))
+    deps_dir = mods / "deps"
+    if deps_dir.is_dir():
+        paths += sorted(deps_dir.glob("*.hmod"))
+    for path in paths:
         rows = mod_dependencies(path)
         if not rows:
             continue
@@ -138,7 +293,10 @@ def main(argv) -> None:
     if not mods.is_dir():
         sys.exit(f"Not a mods folder: {mods}")
     root = pathlib.Path.home()
-    prefetch(mods, root)
+    try:
+        prefetch(mods, root)
+    except RuntimeError as error:
+        sys.exit(f"prefetch: {error}")
 
 
 if __name__ == "__main__":
