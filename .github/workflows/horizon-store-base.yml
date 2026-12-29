@@ -58,7 +58,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: base
         with:
-          key: horizon-store5-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
+          key: horizon-store6-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
           path: |
             ~/.rustup
             ~/android
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.base.outputs.cache-hit != 'true'
         with:
-          key: horizon-store5-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
+          key: horizon-store6-${{ inputs.build }}-${{ inputs.abi }}-${{ inputs.profile }}
           path: |
             ~/.rustup
             ~/android
