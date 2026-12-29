@@ -245,6 +245,8 @@ def publish(result, build, gh, out, ask=None, built=True, room=None, into_index=
             gh("release", "delete-asset", tag, f"{job}.failed.json", "-y", check=False)
         elif into_index and status.get("settled"):
             rows.append(entry(status, job, 0))
+            # A stale failed answer file would replace this row when the index job reads it.
+            gh("release", "delete-asset", tag, f"{job}.failed.json", "-y", check=False)
         else:
             (out / f"{job}.failed.json").write_text(json.dumps(status))
             gh("release", "upload", tag, str(out / f"{job}.failed.json"), "--clobber")

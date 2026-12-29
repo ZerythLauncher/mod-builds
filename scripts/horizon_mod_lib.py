@@ -42,7 +42,7 @@ LARGEST = 16 << 20
 # The library of the mods with mixins built together: what its record names in `mod`, beside the mods it holds.
 MIXINS = "mixins"
 # What in a build's output says the mod's own code doesn't compile (for good), not the service.
-MOD_ERROR = re.compile(r"error\[E\d{4}\]|could not compile `smod-")
+MOD_ERROR = re.compile(r"error\[E\d{4}\]|could not compile `(?:smod|hzpatch)-")
 # What in a build's output says the game refused a package (for good): `<sha>.hmod: this mod <reason>.`
 REFUSAL = re.compile(r"^[0-9a-f]{64}\.hmod: this mod ", re.M)
 

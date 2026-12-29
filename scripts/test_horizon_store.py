@@ -185,6 +185,8 @@ class Publish(unittest.TestCase):
             horizon_store.publish(self.result, BUILD, self.gh, self.out, into_index=put.extend)
         self.assertEqual(self.uploads(), [])
         self.assertEqual([(r["job"], r["state"], r["settled"]) for r in put], [(job, "failed", True)])
+        # A stale failed answer asset must not shadow the fresh row in the index job.
+        self.assertIn(("release", "delete-asset", TAG, f"{job}.failed.json", "-y"), [c[0] for c in self.calls])
 
     def test_a_build_that_never_ended_may_be_asked_again(self):
         job = horizon_store.job_of("a" * 64, "arm64-v8a")
