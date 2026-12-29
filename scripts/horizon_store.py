@@ -498,7 +498,8 @@ def plan(catalog, build, abis, have, game=None, rebuild=()):
     built = {row["job"] for row in (have or {}).get("mods", []) if row.get("id") not in rebuild}
     held = set(built)
     held |= {row["job"] for row in (have or {}).get("failed", [])
-             if row.get("settled") and not NOW_TAKEN.search(str(row.get("error", "")))}
+             if row.get("settled") and row.get("id") not in rebuild
+             and not NOW_TAKEN.search(str(row.get("error", "")))}
     planned, seen = [], set()
     for project in catalog.get("projects", []):
         if project.get("kind") != "native-mod" or not ID.fullmatch(str(project.get("id", ""))):

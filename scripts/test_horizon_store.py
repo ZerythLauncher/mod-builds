@@ -326,11 +326,17 @@ class Plan(unittest.TestCase):
                          ["0.2.0"])
         self.assertEqual([p["version"] for p in planned("error[E0425]: cannot find value `x`")], ["0.2.0"])
 
-    def test_rebuild_plans_a_mod_the_index_holds_done_again(self):
+    def test_rebuild_plans_a_mod_the_index_holds_done_or_failed_again(self):
         have = {"mods": [{"id": "veinminer", "job": self.job("a")}], "failed": []}
         self.assertEqual(horizon_store.plan(self.catalog, BUILD, ["arm64-v8a"], have, "26.3"), [])
         again = horizon_store.plan(self.catalog, BUILD, ["arm64-v8a"], have, "26.3", rebuild={"veinminer"})
         self.assertEqual([(p["id"], p["version"]) for p in again], [("veinminer", "0.3.0")])
+        failed = {"id": "veinminer", "job": self.job("a"), "settled": True, "error": "error[E0425]"}
+        have = {"mods": [], "failed": [failed]}
+        self.assertEqual([(p["id"], p["version"]) for p in horizon_store.plan(
+            self.catalog, BUILD, ["arm64-v8a"], have, "26.3")], [("veinminer", "0.2.0")])
+        self.assertEqual([(p["id"], p["version"]) for p in horizon_store.plan(
+            self.catalog, BUILD, ["arm64-v8a"], have, "26.3", rebuild={"veinminer"})], [("veinminer", "0.3.0")])
 
     def test_main_plan_reads_the_horizon_catalog_and_passes_rebuild_through(self):
         catalog = {"projects": [{"id": "veinminer", "kind": "native-mod", "versions": [
