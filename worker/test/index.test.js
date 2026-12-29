@@ -27,6 +27,9 @@ class GitHub {
   assets = { requests: new Map(), results: new Map() };
   // When each asset came, by "tag/name", for the releases' asset lists.
   created = new Map();
+  // Release assets uploaded but not yet downloadable at github.com/.../releases/download (GitHub's
+  // download URL briefly answers 404 after the upload API returns 201).
+  hiddenDownloads = new Set();
   runs = [];
   // mod.yml's runs, apart from build.yml's.
   modRuns = [];
@@ -48,7 +51,9 @@ class GitHub {
     const download = url.href.match(new RegExp(`^https://github.com/${this.repo}/releases/download/([\\w-]+)/(.+)$`));
     if (download) {
       const bytes = this.assets[download[1]]?.get(download[2]);
-      if (!bytes) return new Response("Not Found", { status: 404 });
+      if (!bytes || this.hiddenDownloads.has(`${download[1]}/${download[2]}`)) {
+        return new Response("Not Found", { status: 404 });
+      }
       // A download is GitHub's redirect to where the file is; followed, the file.
       if (init.redirect === "manual") return new Response(null, { status: 302, headers: { Location: "https://objects.example/x" } });
       return new Response(method === "HEAD" ? null : bytes);
@@ -511,6 +516,16 @@ test("a v2 job is the .hmod's own hash and the ABI, the same as the store's", as
   assert.notEqual(await askOf(BUILD, `${want}.arm64-v8a`), await askOf(BUILD, `${want}.x86_64`));
 });
 
+test("a v2 job just asked stays queued while GitHub's download URL still answers 404", async () => {
+  store();
+  const { job } = await (await call("POST", `/v2/mod?build=${BUILD}&abi=arm64-v8a`, { body: hmod })).json();
+  const ask = await askOf(BUILD, job);
+  github.hiddenDownloads.add(`requests/${ask}.bin`);
+  const told = await (await call("GET", `/v2/mod/${BUILD}/${job}`)).json();
+  assert.equal(told.state, "queued");
+  assert.equal(github.deleted.length, 0);
+});
+
 test("a mod the store doesn't have is sealed and built once, however often it is asked", async () => {
   store();
   const first = await call("POST", `/v2/mod?build=${BUILD}&abi=arm64-v8a`, { body: hmod });
@@ -773,6 +788,23 @@ test("an h2 set job dispatches set 1 under modSetJobOf's job", async () => {
   const wrong = await call("POST", `/h2/mods?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: frame(Buffer.from("one package")) });
   assert.equal(wrong.status, 400);
   assert.match((await wrong.json()).error, /not a set of mods/);
+});
+
+test("an h2 job just asked stays queued while GitHub's download URL still answers 404", async () => {
+  horizonStore();
+  const { job } = await (await call("POST", `/h2/mod?build=${HORIZON_BUILD}&abi=arm64-v8a`, { body: hmodBytes })).json();
+  const ask = await horizonAskOf(HORIZON_BUILD, job);
+  assert.ok(github.assets.requests.has(`${ask}.bin`));
+  // Upload returned 201, but github.com/.../releases/download/requests/<ask>.bin is not visible yet.
+  github.hiddenDownloads.add(`requests/${ask}.bin`);
+  const told = await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json();
+  assert.equal(told.state, "queued", "the freshly uploaded request is not called lost");
+  assert.equal(github.deleted.length, 0);
+  // Once the download URL is visible the normal line applies.
+  github.hiddenDownloads.clear();
+  github.horizonModRuns = [{ display_title: horizonTitle(HORIZON_BUILD, job), status: "in_progress", run_started_at: new Date().toISOString() }];
+  cache.entries.clear();
+  assert.equal((await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${job}`)).json()).state, "building");
 });
 
 test("an h2 job long in coming: queued, building, done, failed, or lost", async () => {

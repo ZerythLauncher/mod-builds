@@ -316,11 +316,12 @@ async function modStatus(build, job, env, ctx) {
   const done = await builtAnswer(env, ctx, build, job, known?.shards);
   if (done) return answer(200, done);
   const ask = await askOf(build, job);
-  if (await there(REQUESTS, `${ask}.bin`)) {
+  const request = await requestAsset(ask, env, ctx);
+  if (request.present) {
     const run = await running(job, env, ctx, true, MOD_WORKFLOW, modTitle(build, job));
     if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
     if (run) return answer(200, run);
-    const asset = (await assets(env, ctx, REQUESTS)).find((a) => a.name === `${ask}.bin`);
+    const asset = request.asset;
     const since = asset ? Date.parse(asset.created_at) / 1000 : now();
     if (now() - since <= LOST_SECONDS) {
       // Asked a moment ago: GitHub lists a run a little after it is asked for.
@@ -408,11 +409,12 @@ async function horizonModStatus(build, job, env, ctx) {
   const done = await horizonBuiltAnswer(env, ctx, build, job);
   if (done) return answer(200, done);
   const ask = await horizonAskOf(build, job);
-  if (await there(REQUESTS, `${ask}.bin`)) {
+  const request = await requestAsset(ask, env, ctx);
+  if (request.present) {
     const run = await running(job, env, ctx, true, HORIZON_MOD_WORKFLOW, horizonTitle(build, job));
     if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
     if (run) return answer(200, run);
-    const asset = (await assets(env, ctx, REQUESTS)).find((a) => a.name === `${ask}.bin`);
+    const asset = request.asset;
     const since = asset ? Date.parse(asset.created_at) / 1000 : now();
     if (now() - since <= LOST_SECONDS) {
       // Asked a moment ago: GitHub lists a run a little after it is asked for.
@@ -532,6 +534,21 @@ async function builds() {
 async function horizonBuilds() {
   const listed = await jsonIn(HORIZON_STORE, "builds.json", { cf: { cacheTtl: 300, cacheEverything: true } });
   return Array.isArray(listed?.builds) ? listed.builds : [];
+}
+
+/**
+ * The sealed request `ask` in `requests`, as `{ present, asset }`. A fresh release asset's download
+ * URL (github.com/.../releases/download) can still answer 404 for a few seconds after the upload
+ * API returned 201: the status route used to read that as a lost job and tell the game/browser its
+ * build failed while the run was starting. When the fast HEAD misses, ask the release asset list
+ * (which has the asset at once) before calling it absent.
+ */
+async function requestAsset(ask, env, ctx) {
+  const name = `${ask}.bin`;
+  const listed = async () => (await assets(env, ctx, REQUESTS)).find((a) => a.name === name) ?? null;
+  if (await there(REQUESTS, name)) return { present: true, asset: await listed() };
+  const asset = await listed();
+  return { present: Boolean(asset), asset };
 }
 
 /** Whether release `tag` has an asset `name`, from its download (no API call): GitHub sends it on. */
