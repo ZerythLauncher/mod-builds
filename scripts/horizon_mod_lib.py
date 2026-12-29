@@ -35,9 +35,10 @@ import horizon_store as store  # noqa: E402
 SECONDS = int(os.environ.get("MOD_LIB_SECONDS", "1800"))
 CHECK_SECONDS = int(os.environ.get("MOD_LIB_CHECK_SECONDS", "7200"))
 # What an unpacked .hmod may be at most, and how many files (a zip bomb stops here).
-UNPACKED = 128 << 20
-FILES = 2000
-LARGEST = 8 << 20
+# Content-heavy native mods (assets + data packs) can hold several thousand files.
+UNPACKED = 256 << 20
+FILES = 20000
+LARGEST = 16 << 20
 # The library of the mods with mixins built together: what its record names in `mod`, beside the mods it holds.
 MIXINS = "mixins"
 # What in a build's output says the mod's own code doesn't compile (for good), not the service.
