@@ -392,5 +392,23 @@ class Fetch(unittest.TestCase):
         self.assertFalse((into / f"{'f' * 64}.hmod").exists())
 
 
+class Clean(unittest.TestCase):
+    def test_distinct_mixin_sets_are_not_older_versions_of_each_other(self):
+        import clean
+        listed = [
+            {"name": "a.arm64-v8a.so", "created_at": "2026-12-29T00:00:00Z"},
+            {"name": "b.arm64-v8a.so", "created_at": "2026-12-29T01:00:00Z"},
+        ]
+        index = {"mods": [
+            {"id": "mixins", "job": "a.arm64-v8a", "mods": ["mod_a", "mod_b"]},
+            {"id": "mixins", "job": "b.arm64-v8a", "mods": ["mod_a", "mod_c"]},
+        ]}
+        self.assertEqual(clean.mods_prunable(listed, index), [])
+        # The same set's older build still goes.
+        index["mods"].append({"id": "mixins", "job": "c.arm64-v8a", "mods": ["mod_a", "mod_b"]})
+        listed.append({"name": "c.arm64-v8a.so", "created_at": "2026-12-29T02:00:00Z"})
+        self.assertEqual([a["name"] for a in clean.mods_prunable(listed, index)], ["a.arm64-v8a.so"])
+
+
 if __name__ == "__main__":
     unittest.main()
