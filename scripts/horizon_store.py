@@ -236,6 +236,9 @@ def publish(result, build, gh, out, ask=None, built=True, room=None, into_index=
             gh("release", "upload", tag, str(so), "--clobber")
             if into_index:
                 rows.append(entry(status, job, 0))
+                # A catalog rebuild may replace a library built on demand before: its old answer
+                # file would carry the old sha/size and shadow the new index row.
+                gh("release", "delete-asset", tag, f"{job}.json", "-y", check=False)
             else:
                 (out / f"{job}.json").write_text(json.dumps(status))
                 gh("release", "upload", tag, str(out / f"{job}.json"), "--clobber")
@@ -298,6 +301,11 @@ def index(build, listed, read, previous=None):
         if not row or row.get("asset") != asset["id"]:
             status = read(name)
             row = entry(status, job, asset["id"]) if isinstance(status, dict) else None
+        if done and row:
+            # An old answer must not overwrite a rebuilt library: the asset list knows its size.
+            so = names.get(f"{job}.so")
+            if so is not None and so.get("size") is not None and row.get("size") != so["size"]:
+                row = None
         if not row or row.get("build", build) != build:
             continue
         # A job once done is never built again (the Worker answers it at once), so its answer
@@ -314,8 +322,10 @@ def index(build, listed, read, previous=None):
         if job in seen or job.startswith("unplayable-") or row.get("build", build) != build:
             continue
         if state == "done" and f"{job}.json" not in names and f"{job}.so" in names:
-            mods.append(row)
-            seen.add(job)
+            so = names[f"{job}.so"]
+            if so.get("size") is None or so["size"] == row.get("size"):
+                mods.append(row)
+                seen.add(job)
         elif state == "failed" and row.get("settled") and f"{job}.failed.json" not in names \
                 and f"{job}.json" not in names and f"{job}.so" not in names:
             failed.append(row)

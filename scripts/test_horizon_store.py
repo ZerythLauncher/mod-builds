@@ -165,6 +165,8 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.uploads(), [(TAG, f"{job}.so")])
         self.assertEqual(room, [(TAG, 1)])
         self.assertEqual([(r["job"], r["state"]) for r in put], [(job, "done")])
+        # A stale answer file from an earlier on-demand build is removed, not left to shadow it.
+        self.assertIn(("release", "delete-asset", TAG, f"{job}.json", "-y"), [c[0] for c in self.calls])
         row = put[0]
         self.assertEqual(set(row), {"state", "job", "id", "version", "source", "abi", "build", "file", "library",
                                     "sha256", "size", "identity", "asset"})
@@ -232,6 +234,21 @@ class Index(unittest.TestCase):
                                      "asset"})
         self.assertEqual((frow["state"], frow["job"], frow["settled"], frow["error"], frow["asset"]),
                          ("failed", b, True, "error[E0425]", 2))
+
+    def test_a_stale_answer_or_kept_row_does_not_shadow_a_rebuilt_library(self):
+        job, old = self.status("building_wand", "0.1.1")
+        listed = [
+            {"name": f"{job}.so", "id": 1, "size": 5},
+            {"name": f"{job}.json", "id": 2, "size": 100},
+        ]
+        made = horizon_store.index(BUILD, listed, {f"{job}.json": old}.get)
+        self.assertEqual(made["mods"], [])
+        previous = {"schema": 1, "build": BUILD, "mods": [
+            {"state": "done", "job": job, **{k: old[k] for k in ("id", "version", "source", "abi", "build")},
+             "file": f"{job}.so", "library": "libbuilding_wand.so", "sha256": old["sha256"], "size": 10,
+             "identity": old["identity"], "asset": 3}]}
+        made = horizon_store.index(BUILD, [{"name": f"{job}.so", "id": 1, "size": 5}], lambda _: None, previous)
+        self.assertEqual(made["mods"], [])
 
     def test_a_set_row_says_the_mods_its_library_holds(self):
         source = hashlib.sha256(b"set veinminer wrench").hexdigest()
