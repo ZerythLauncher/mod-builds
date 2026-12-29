@@ -31,8 +31,8 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import horizon_store as store  # noqa: E402
 
-# A mod's build, at most.
-SECONDS = int(os.environ.get("MOD_LIB_SECONDS", "1800"))
+# A mod's build, at most (large multi-mixin modules can take longer than half an hour).
+SECONDS = int(os.environ.get("MOD_LIB_SECONDS", "3600"))
 CHECK_SECONDS = int(os.environ.get("MOD_LIB_CHECK_SECONDS", "7200"))
 # What an unpacked .hmod may be at most, and how many files (a zip bomb stops here).
 # Content-heavy native mods (assets + data packs) can hold several thousand files.

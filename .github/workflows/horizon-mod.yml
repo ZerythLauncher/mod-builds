@@ -53,7 +53,7 @@ jobs:
       # writes.
       - uses: actions/cache/restore@v4
         with:
-          key: horizon-store7-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
+          key: horizon-store8-${{ inputs.build }}-${{ inputs.abi }}-${{ env.PROFILE }}
           fail-on-cache-miss: true
           path: |
             ~/.rustup
