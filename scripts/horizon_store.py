@@ -488,11 +488,12 @@ def build_row(build):
 NOW_TAKEN = re.compile(r"The game's crates built again")
 
 
-def plan(catalog, build, abis, have, game=None, rebuild=()):
+def plan(catalog, build, abis, have, game=None, rebuild=(), only=()):
     """The catalog's native mods to build for `build`: the newest buildable version of each (not revoked, for the
     build's vanilla `game` when it says one) and each ABI, except those its index `have` holds done or failed for
     good (unless for a reason the route now takes, NOW_TAKEN). Content mods and packs are never compiled here.
-    Each: id, version, the .hmod's url, sha256 and size, its job."""
+    `only` limits the plan to named mod ids (targeted smoke tests and rebuilds). Each: id, version, the .hmod's
+    url, sha256 and size, its job."""
     revoked = {(r.get("id"), r.get("sha256")) for r in catalog.get("revoked", []) if isinstance(r, dict)}
     # `rebuild`: mods built again although the index holds them.
     built = {row["job"] for row in (have or {}).get("mods", []) if row.get("id") not in rebuild}
@@ -503,6 +504,8 @@ def plan(catalog, build, abis, have, game=None, rebuild=()):
     planned, seen = [], set()
     for project in catalog.get("projects", []):
         if project.get("kind") != "native-mod" or not ID.fullmatch(str(project.get("id", ""))):
+            continue
+        if only and project["id"] not in only:
             continue
         if (project["id"], None) in revoked:
             continue
@@ -591,7 +594,8 @@ def main(argv):
         except (subprocess.CalledProcessError, IndexError):
             have = None  # no mods release yet
         rebuild = set(os.environ.get("REBUILD", "").split())
-        planned = plan(catalog, build, [a for a in abis() if a in known["abis"]], have, known.get("game"), rebuild)
+        only = set(os.environ.get("ONLY", "").split())
+        planned = plan(catalog, build, [a for a in abis() if a in known["abis"]], have, known.get("game"), rebuild, only)
         pathlib.Path(argv[2]).write_text(json.dumps(planned, indent=1))
         print(f"{len(planned)} to build for {build[:12]}")
         if out := os.environ.get("GITHUB_OUTPUT"):

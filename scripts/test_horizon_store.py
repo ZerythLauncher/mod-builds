@@ -326,6 +326,12 @@ class Plan(unittest.TestCase):
                          ["0.2.0"])
         self.assertEqual([p["version"] for p in planned("error[E0425]: cannot find value `x`")], ["0.2.0"])
 
+    def test_only_limits_the_plan_to_the_named_mods(self):
+        self.assertEqual(horizon_store.plan(self.catalog, BUILD, ["arm64-v8a"], None, "26.3", only={"veinminer"}),
+                         [{"id": "veinminer", "version": "0.3.0", "url": "https://x/v.hmod",
+                           "sha256": "a" * 64, "size": 9, "abi": "arm64-v8a", "job": self.job("a")}])
+        self.assertEqual(horizon_store.plan(self.catalog, BUILD, ["arm64-v8a"], None, "26.3", only={"wrench"}), [])
+
     def test_rebuild_plans_a_mod_the_index_holds_done_or_failed_again(self):
         have = {"mods": [{"id": "veinminer", "job": self.job("a")}], "failed": []}
         self.assertEqual(horizon_store.plan(self.catalog, BUILD, ["arm64-v8a"], have, "26.3"), [])
@@ -357,6 +363,12 @@ class Plan(unittest.TestCase):
         planned = json.loads(out.read_text())
         self.assertEqual([(p["id"], p["version"], p["job"]) for p in planned],
                          [("veinminer", "0.3.0", self.job("a"))])
+        with mock.patch.object(horizon_store, "fetch_json", return_value=catalog), \
+                mock.patch.object(horizon_store, "build_row", return_value=row), \
+                mock.patch.object(horizon_store, "index_now", return_value=have):
+            with mock.patch.dict(os.environ, {**base, "REBUILD": "veinminer", "ONLY": "other"}):
+                horizon_store.main(["horizon_store.py", "plan", str(out)])
+        self.assertEqual(json.loads(out.read_text()), [])
         self.assertEqual(fetched.call_args, mock.call(horizon_store.CATALOG))
 
 

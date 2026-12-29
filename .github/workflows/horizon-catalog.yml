@@ -21,6 +21,9 @@ on:
       rebuild:
         description: Mods to build again although the index holds them (ids, separated by spaces)
         default: ''
+      only:
+        description: Only build these mods (ids, separated by spaces; empty = every mod the plan lacks)
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -33,6 +36,7 @@ jobs:
       BUILD: ${{ inputs.build }}
       ABIS: ${{ inputs.abi || 'arm64-v8a' }}
       REBUILD: ${{ inputs.rebuild }}
+      ONLY: ${{ inputs.only }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
