@@ -189,8 +189,7 @@ async function build(request, url, env, ctx) {
     ref: "main",
     inputs: { job, ask, key, version },
   });
-  ctx.waitUntil(remember(`asked/${job}`, { at: now() }, LONGEST));
-  return answer(200, told);
+  ctx.waitUntil(remember(`asked/${job}`, { at: now() }, LONGEST));  return answer(200, told);
 }
 
 /** The request's body, or null when it is empty or bigger than the service takes. */
@@ -239,6 +238,7 @@ async function modBuild(request, url, env, ctx) {
   const { sealed, key } = await seal(body);
   // Two games asking at once: the second upload finds the first's, and builds nothing.
   if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  ctx.waitUntil(remember(`hreq/${ask}`, { at: now() }, LOST_SECONDS));
   await github(env, "POST", `/actions/workflows/${MOD_WORKFLOW}/dispatches`, {
     ref: "main",
     inputs: { build, abi, job, ask, key },
@@ -276,6 +276,7 @@ async function modSetBuild(request, url, env, ctx) {
   const { sealed, key } = await seal(body);
   // Two games asking at once: the second upload finds the first's, and builds nothing.
   if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  ctx.waitUntil(remember(`hreq/${ask}`, { at: now() }, LOST_SECONDS));
   await github(env, "POST", `/actions/workflows/${MOD_WORKFLOW}/dispatches`, {
     ref: "main",
     inputs: { build, abi, job, ask, key, set: "1" },
@@ -316,30 +317,17 @@ async function modStatus(build, job, env, ctx) {
   const done = await builtAnswer(env, ctx, build, job, known?.shards);
   if (done) return answer(200, done);
   const ask = await askOf(build, job);
-  const request = await requestAsset(ask, env, ctx);
+  let request = await requestPresent(ask, env, ctx);
   if (request.present) {
-    const run = await running(job, env, ctx, true, MOD_WORKFLOW, modTitle(build, job));
-    if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
-    if (run) return answer(200, run);
-    const asset = request.asset;
-    const since = asset ? Date.parse(asset.created_at) / 1000 : now();
-    const elapsed = Math.max(0, Math.floor(now() - since));
-    if (now() - since <= LOST_SECONDS) {
-      // Asked a moment ago: GitHub lists a run a little after it is asked for.
-      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, MOD_WORKFLOW)).queued.length, seconds: elapsed });
-    }
-    if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
-    return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
+    return answer(200, await requestProgressOrFailed(job, ask, request, env, ctx, MOD_WORKFLOW, modTitle(build, job)));
   }
   const failure = await jsonIn(tag, `${job}.failed.json`);
-  if (failure) {
-    const { state, error, settled, at } = failure;
-    return answer(200, {
-      state,
-      error,
-      settled: Boolean(settled),
-      ...(typeof at === "number" ? { at } : {}),
-    });
+  if (failure) return answer(200, failureAnswer(failure));
+  // A request uploaded before hreq hints existed (or from another location): ask the
+  // release list only now, so a published failure/unknown job costs no extra API call.
+  request = await requestAsset(ask, env, ctx);
+  if (request.present) {
+    return answer(200, await requestProgressOrFailed(job, ask, request, env, ctx, MOD_WORKFLOW, modTitle(build, job)));
   }
   // Nothing of it here: the game is told this one mod did not finish, and asking again builds it. A 404
   // ended the whole Compile with "the build server lost the job", every time (2026-12-11).
@@ -370,6 +358,7 @@ async function horizonModBuild(request, url, env, ctx) {
   const { sealed, key } = await seal(body);
   // Two games asking at once: the second upload finds the first's, and builds nothing.
   if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  ctx.waitUntil(remember(`hreq/${ask}`, { at: now() }, LOST_SECONDS));
   await github(env, "POST", `/actions/workflows/${HORIZON_MOD_WORKFLOW}/dispatches`, {
     ref: "main",
     inputs: { build, abi, job, ask, key },
@@ -402,6 +391,7 @@ async function horizonModSetBuild(request, url, env, ctx) {
   const { sealed, key } = await seal(body);
   // Two games asking at once: the second upload finds the first's, and builds nothing.
   if (!(await upload(env, ctx, REQUESTS, `${ask}.bin`, sealed))) return answer(200, told);
+  ctx.waitUntil(remember(`hreq/${ask}`, { at: now() }, LOST_SECONDS));
   await github(env, "POST", `/actions/workflows/${HORIZON_MOD_WORKFLOW}/dispatches`, {
     ref: "main",
     inputs: { build, abi, job, ask, key, set: "1" },
@@ -415,30 +405,21 @@ async function horizonModStatus(build, job, env, ctx) {
   const done = await horizonBuiltAnswer(env, ctx, build, job);
   if (done) return answer(200, done);
   const ask = await horizonAskOf(build, job);
-  const request = await requestAsset(ask, env, ctx);
+  let request = await requestPresent(ask, env, ctx);
   if (request.present) {
-    const run = await running(job, env, ctx, true, HORIZON_MOD_WORKFLOW, horizonTitle(build, job));
-    if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
-    if (run) return answer(200, run);
-    const asset = request.asset;
-    const since = asset ? Date.parse(asset.created_at) / 1000 : now();
-    const elapsed = Math.max(0, Math.floor(now() - since));
-    if (now() - since <= LOST_SECONDS) {
-      // Asked a moment ago: GitHub lists a run a little after it is asked for.
-      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, HORIZON_MOD_WORKFLOW)).queued.length, seconds: elapsed });
-    }
-    if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
-    return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
+    return answer(
+      200,
+      await requestProgressOrFailed(job, ask, request, env, ctx, HORIZON_MOD_WORKFLOW, horizonTitle(build, job)),
+    );
   }
   const failure = await jsonIn(tag, `${job}.failed.json`);
-  if (failure) {
-    const { state, error, settled, at } = failure;
-    return answer(200, {
-      state,
-      error,
-      settled: Boolean(settled),
-      ...(typeof at === "number" ? { at } : {}),
-    });
+  if (failure) return answer(200, failureAnswer(failure));
+  request = await requestAsset(ask, env, ctx);
+  if (request.present) {
+    return answer(
+      200,
+      await requestProgressOrFailed(job, ask, request, env, ctx, HORIZON_MOD_WORKFLOW, horizonTitle(build, job)),
+    );
   }
   return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
 }
@@ -557,10 +538,60 @@ async function horizonBuilds() {
  */
 async function requestAsset(ask, env, ctx) {
   const name = `${ask}.bin`;
-  const listed = async () => (await assets(env, ctx, REQUESTS)).find((a) => a.name === name) ?? null;
-  if (await there(REQUESTS, name)) return { present: true, asset: await listed() };
-  const asset = await listed();
-  return { present: Boolean(asset), asset };
+  const asset = (await assets(env, ctx, REQUESTS)).find((a) => a.name === name) ?? null;
+  if (!asset) return { present: false, since: null, asset: null };
+  const since = Date.parse(asset.created_at) / 1000 || now();
+  if (now() - since <= LOST_SECONDS) {
+    ctx.waitUntil(remember(`hreq/${ask}`, { at: since }, LOST_SECONDS));
+  }
+  return { present: true, since, asset };
+}
+
+/** Fast request check: HEAD download URL, then the uploader's hreq hint (no asset-list API call). */
+async function requestPresent(ask, env, ctx) {
+  const name = `${ask}.bin`;
+  const hint = await recall(`hreq/${ask}`);
+  const hinted = hint && now() - hint.at <= LOST_SECONDS ? hint.at : null;
+  if (await there(REQUESTS, name)) return { present: true, since: hinted, asset: null };
+  if (hinted != null) return { present: true, since: hinted, asset: null };
+  return { present: false, since: null, asset: null };
+}
+
+/** A published failure's answer: keep `at` so clients tell it from the worker's transient fallback. */
+function failureAnswer(failure) {
+  const { state, error, settled, at } = failure;
+  return {
+    state,
+    error,
+    settled: Boolean(settled),
+    ...(typeof at === "number" ? { at } : {}),
+  };
+}
+
+/** The queue/line state of a live request, or its lost failure; includes elapsed seconds. */
+async function requestProgressOrFailed(job, ask, request, env, ctx, workflow, title) {
+  const run = await running(job, env, ctx, true, workflow, title);
+  if (run?.unknown) throw new Error(`the line of ${job} can't be read`);
+  if (run) return run;
+  const name = `${ask}.bin`;
+  let since = request.since;
+  let asset = request.asset ?? null;
+  if (since == null) {
+    asset = asset ?? (await assets(env, ctx, REQUESTS)).find((a) => a.name === name) ?? null;
+    since = asset ? Date.parse(asset.created_at) / 1000 || now() : now();
+  }
+  const elapsed = Math.max(0, Math.floor(now() - since));
+  if (now() - since <= LOST_SECONDS) {
+    if (asset) ctx.waitUntil(remember(`hreq/${ask}`, { at: since }, LOST_SECONDS));
+    return {
+      state: "queued",
+      ahead: (await queue(env, ctx, false, workflow)).queued.length,
+      seconds: elapsed,
+    };
+  }
+  if (!asset) asset = (await assets(env, ctx, REQUESTS)).find((a) => a.name === name) ?? null;
+  if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
+  return { state: "failed", error: DID_NOT_FINISH, settled: false };
 }
 
 /** Fetch a release download URL, retrying transient GitHub/network failures (429, 5xx). */
