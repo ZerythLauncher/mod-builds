@@ -323,17 +323,23 @@ async function modStatus(build, job, env, ctx) {
     if (run) return answer(200, run);
     const asset = request.asset;
     const since = asset ? Date.parse(asset.created_at) / 1000 : now();
+    const elapsed = Math.max(0, Math.floor(now() - since));
     if (now() - since <= LOST_SECONDS) {
       // Asked a moment ago: GitHub lists a run a little after it is asked for.
-      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, MOD_WORKFLOW)).queued.length });
+      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, MOD_WORKFLOW)).queued.length, seconds: elapsed });
     }
     if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
     return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
   }
   const failure = await jsonIn(tag, `${job}.failed.json`);
   if (failure) {
-    const { state, error, settled } = failure;
-    return answer(200, { state, error, settled: Boolean(settled) });
+    const { state, error, settled, at } = failure;
+    return answer(200, {
+      state,
+      error,
+      settled: Boolean(settled),
+      ...(typeof at === "number" ? { at } : {}),
+    });
   }
   // Nothing of it here: the game is told this one mod did not finish, and asking again builds it. A 404
   // ended the whole Compile with "the build server lost the job", every time (2026-12-11).
@@ -416,17 +422,23 @@ async function horizonModStatus(build, job, env, ctx) {
     if (run) return answer(200, run);
     const asset = request.asset;
     const since = asset ? Date.parse(asset.created_at) / 1000 : now();
+    const elapsed = Math.max(0, Math.floor(now() - since));
     if (now() - since <= LOST_SECONDS) {
       // Asked a moment ago: GitHub lists a run a little after it is asked for.
-      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, HORIZON_MOD_WORKFLOW)).queued.length });
+      return answer(200, { state: "queued", ahead: (await queue(env, ctx, false, HORIZON_MOD_WORKFLOW)).queued.length, seconds: elapsed });
     }
     if (asset) await github(env, "DELETE", `/releases/assets/${asset.id}`);
     return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
   }
   const failure = await jsonIn(tag, `${job}.failed.json`);
   if (failure) {
-    const { state, error, settled } = failure;
-    return answer(200, { state, error, settled: Boolean(settled) });
+    const { state, error, settled, at } = failure;
+    return answer(200, {
+      state,
+      error,
+      settled: Boolean(settled),
+      ...(typeof at === "number" ? { at } : {}),
+    });
   }
   return answer(200, { state: "failed", error: DID_NOT_FINISH, settled: false });
 }
@@ -551,9 +563,26 @@ async function requestAsset(ask, env, ctx) {
   return { present: Boolean(asset), asset };
 }
 
+/** Fetch a release download URL, retrying transient GitHub/network failures (429, 5xx). */
+async function fetchDownload(url, init = {}) {
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, init);
+      if (response.status !== 429 && response.status < 500) return response;
+      last = response;
+    } catch (error) {
+      last = error;
+    }
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+  }
+  if (last instanceof Response) return last;
+  throw last;
+}
+
 /** Whether release `tag` has an asset `name`, from its download (no API call): GitHub sends it on. */
 async function there(tag, name) {
-  const response = await fetch(`${downloads()}/${tag}/${name}`, { method: "HEAD", redirect: "manual" });
+  const response = await fetchDownload(`${downloads()}/${tag}/${name}`, { method: "HEAD", redirect: "manual" });
   if (response.status === 404) return false;
   if (response.status < 400) return true;
   throw new Error(`${tag}/${name}: ${response.status}`);
@@ -561,7 +590,7 @@ async function there(tag, name) {
 
 /** The JSON asset `name` of release `tag`, or null when it is not there. */
 async function jsonIn(tag, name, init = {}) {
-  const response = await fetch(`${downloads()}/${tag}/${name}`, { redirect: "follow", ...init });
+  const response = await fetchDownload(`${downloads()}/${tag}/${name}`, { redirect: "follow", ...init });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`${tag}/${name}: ${response.status}`);
   return response.json();
@@ -741,12 +770,16 @@ async function running(job, env, ctx, mayLookAgain = true, workflow = WORKFLOW, 
 }
 
 /** Where `title` stands in the line `queue` read, or null when it is not in it. */
-function placeIn({ queued, building }, title) {
+function placeIn({ queued, queued_at, building }, title) {
   if (title in building) {
     return { state: "building", seconds: Math.max(0, Math.floor(now() - building[title])) };
   }
   const place = queued.indexOf(title);
-  return place >= 0 ? { state: "queued", ahead: place } : null;
+  if (place < 0) return null;
+  const start = queued_at?.[title];
+  return typeof start === "number"
+    ? { state: "queued", ahead: place, seconds: Math.max(0, Math.floor(now() - start)) }
+    : { state: "queued", ahead: place };
 }
 
 /**
@@ -773,16 +806,23 @@ async function queue(env, ctx, fresh = false, workflow = WORKFLOW) {
     }
     return runs;
   };
-  const queued = (await list("queued"))
-    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
-    .map((r) => r.display_title);
+  const queuedRuns = (await list("queued")).sort(
+    (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+  );
+  const queued = queuedRuns.map((r) => r.display_title);
+  const queued_at = Object.fromEntries(
+    queuedRuns.map((r) => [
+      r.display_title,
+      Date.parse(r.created_at ?? "") / 1000 || now(),
+    ]),
+  );
   const building = Object.fromEntries(
     (await list("in_progress")).map((r) => [
       r.display_title,
       Date.parse(r.run_started_at ?? r.created_at ?? "") / 1000 || now(),
     ]),
   );
-  const value = { queued, building };
+  const value = { queued, queued_at, building };
   ctx.waitUntil(remember(name, { value }, QUEUE_SECONDS));
   return value;
 }

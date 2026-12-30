@@ -337,7 +337,10 @@ test("a hold ends when a look finds the answer, done or failed", async () => {
 test("a run seen on GitHub from another location is queued or building", async () => {
   const job = "0123456789abcdef01234567";
   github.runs = [{ display_title: `build ${job}`, status: "queued", created_at: "2026-11-15T20:00:00Z" }];
-  assert.deepEqual(await (await call("GET", `/v1/job/${job}`)).json(), { state: "queued", ahead: 0 });
+  const queued = await (await call("GET", `/v1/job/${job}`)).json();
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.ahead, 0);
+  assert.equal(typeof queued.seconds, "number");
   cache.clock += 130;
   github.runs = [{ display_title: `build ${job}`, status: "in_progress", run_started_at: new Date().toISOString() }];
   assert.equal((await (await call("GET", `/v1/job/${job}`)).json()).state, "building");
@@ -354,7 +357,10 @@ test("a job in line is told its place, from one look at the line for everyone", 
   ];
   const before = github.calls;
   for (const [i, job] of jobs.entries()) {
-    assert.deepEqual(await (await call("GET", `/v1/job/${job}`)).json(), { state: "queued", ahead: i });
+    const told = await (await call("GET", `/v1/job/${job}`)).json();
+    assert.equal(told.state, "queued");
+    assert.equal(told.ahead, i);
+    assert.equal(typeof told.seconds, "number");
   }
   assert.equal(github.calls - before, 2, "one look at the line (queued and building) for all three");
   // A job that moved from waiting to building after the line was read is found by a new look,
@@ -560,7 +566,7 @@ test("a mod the store has, or that fails for good, starts nothing and calls no A
   assert.equal((await call("POST", `/v2/mod?build=${BUILD}&abi=arm64-v8a`, { body: hmod })).status, 200);
   assert.equal(github.calls, before, "no call to GitHub's API");
   assert.equal(github.modDispatched.length, 0);
-  assert.deepEqual(await (await call("GET", `/v2/mod/${BUILD}/${job}`)).json(), { state: "failed", error: "error[E0425]", settled: true });
+  assert.deepEqual(await (await call("GET", `/v2/mod/${BUILD}/${job}`)).json(), { state: "failed", error: "error[E0425]", settled: true, at: 1 });
 });
 
 test("a failure that may pass is built again", async () => {
@@ -837,7 +843,37 @@ test("an h2 job long in coming: queued, building, done, failed, or lost", async 
     state: "failed",
     error: "error[E0425]",
     settled: true,
+    at: 1,
   });
+  // A published failure that may pass (cache restore failed before the build wrote a verdict) keeps at.
+  const retryable = `${"d".repeat(32)}.arm64-v8a`;
+  shelf.set(`${retryable}.failed.json`, new TextEncoder().encode(JSON.stringify({
+    state: "failed",
+    error: "The build on GitHub did not finish. Try again.",
+    settled: false,
+    at: 2,
+  })));
+  assert.deepEqual(await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${retryable}`)).json(), {
+    state: "failed",
+    error: "The build on GitHub did not finish. Try again.",
+    settled: false,
+    at: 2,
+  });
+  // A queued run carries its elapsed seconds (the GitHub Actions timer), not only its place.
+  const queuedJob = `${"c".repeat(32)}.arm64-v8a`;
+  const queuedAsk = await horizonAskOf(HORIZON_BUILD, queuedJob);
+  github.assets.requests.set(`${queuedAsk}.bin`, new Uint8Array([1]));
+  github.created.set(`requests/${queuedAsk}.bin`, new Date().toISOString());
+  github.horizonModRuns = [{
+    display_title: horizonTitle(HORIZON_BUILD, queuedJob),
+    status: "queued",
+    created_at: new Date(Date.now() - 20_000).toISOString(),
+  }];
+  cache.entries.clear();
+  const queued = await (await call("GET", `/h2/mod/${HORIZON_BUILD}/${queuedJob}`)).json();
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.ahead, 0);
+  assert.ok(queued.seconds >= 19 && queued.seconds <= 25, `seconds ${queued.seconds}`);
 });
 
 test("Starling's routes ignore Horizon builds, and the same mod asked at v2 and h2 does not collide", async () => {
